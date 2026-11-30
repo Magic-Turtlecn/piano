@@ -1,0 +1,23 @@
+# 本地服务工具与大体积可执行文件
+*.exe
+*.py
+*.bat
+*.ps1
+*.txt
+verify_simulation.js
+__pycache__/
+.venv/
+
+# 原始乐谱、音频与工程目录（仅部署纯网页静态文件）
+*.pdf
+*.mid
+*.wav
+pianoplayer/
+成果/
+una mattina/
+call of silence/
+shijin/Melody of the Night/
+
+# 系统文件
+.DS_Store
+Thumbs.db

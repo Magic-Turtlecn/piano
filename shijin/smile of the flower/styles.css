@@ -1,0 +1,944 @@
+/* ==========================================================================
+   Refactoring UI Studio Design System - 《夜的钢琴曲一》交互式钢琴研习所
+   遵循: Zinc 950 暗夜工作站色阶、88键全音域真钢触感渲染、全琴键唱名标牌、iPad 100dvh
+   ========================================================================== */
+
+:root {
+  /* 表面色阶 (Zinc Dark Studio Palette) */
+  --bg-base: #09090b;       /* 视口基底 (Zinc 950) */
+  --bg-surface: #18181b;    /* 控制台与卡片表面 (Zinc 900) */
+  --bg-subtle: #27272a;     /* 嵌套容器与次级控件 (Zinc 800) */
+  --bg-hover: #3f3f46;      /* 悬停与激活底色 (Zinc 700) */
+  
+  /* 边框与光影线 (Light from above) */
+  --border-subtle: rgba(255, 255, 255, 0.08); /* 柔和暗边框 */
+  --border-light: rgba(255, 255, 255, 0.16);  /* 顶沿高光边框 */
+  
+  /* 文字层级 (3 Text Colors Rule) */
+  --text-primary: #f4f4f5;   /* 主标题、重点数值 (Zinc 100, 600字重) */
+  --text-secondary: #a1a1aa; /* 次级标签、状态文字 (Zinc 400, 400字重) */
+  --text-muted: #71717a;     /* 辅助信息、快捷提示 (Zinc 500) */
+  
+  /* 语义主色与双手声部 */
+  --accent-primary: #f59e0b;       /* 核心播放 CTA (Amber 500) */
+  --accent-primary-hover: #d97706; /* 核心悬停 (Amber 600) */
+  --accent-lh: #38bdf8;            /* 左手海蓝高亮 (Sky 400) */
+  --accent-rh: #fbbf24;            /* 右手暖金高亮 (Amber 400) */
+  
+  /* 空间比例尺 (4px/8px Scale) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  
+  /* 深度与光源 (Emulate Light Source) */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.35), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.45), 0 4px 6px -4px rgba(0, 0, 0, 0.35);
+  --shadow-key: 0 3px 5px rgba(0, 0, 0, 0.28);
+  --shadow-key-pressed: inset 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  line-height: 1.4;
+}
+
+#appRoot {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+}
+
+/* ==========================================================================
+   1. 顶部状态栏 (Header Bar)
+   ========================================================================== */
+.header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 var(--space-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.brand-section {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.2px;
+}
+
+.brand-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.brand-pill-gold {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.meta-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.meta-item strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ghost-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-light);
+}
+
+/* ==========================================================================
+   2. 主控制台工具栏 (Console Toolbar)
+   ========================================================================== */
+.toolbar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px var(--space-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  gap: var(--space-3);
+  z-index: 15;
+  overflow-x: auto;
+}
+
+.transport-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.icon-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-light);
+}
+
+/* 核心播放 CTA - 唯一主行动按键 */
+.primary-play-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--accent-primary);
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.38);
+  color: #000;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.primary-play-btn:hover {
+  background: var(--accent-primary-hover);
+  transform: scale(1.05);
+}
+
+.primary-play-btn:active {
+  transform: scale(0.96);
+}
+
+.measure-counter-badge {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 6px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.measure-counter-badge .total-m {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.controls-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+/* 一体化分段控制器 (Segmented Control) */
+.segmented-control {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.segmented-control button {
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+
+.segmented-control button.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.custom-select {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+  flex-shrink: 0;
+}
+
+.custom-select:hover {
+  border-color: var(--border-light);
+}
+
+/* 滑块控件组 */
+.slider-control-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-subtle);
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.slider-val-badge {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  min-width: 50px;
+  text-align: right;
+}
+
+.reset-badge-btn {
+  padding: 2px 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border: none;
+  border-radius: 4px;
+  color: var(--accent-primary);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.reset-badge-btn:hover {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+/* 现代美化 Range 滑块 */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  height: 16px;
+  width: 80px;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f4f4f5;
+  margin-top: -5px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+  border: 1px solid rgba(0,0,0,0.1);
+  transition: transform 0.1s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+.toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toggle-label input[type="checkbox"] {
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+/* ==========================================================================
+   3. 原版乐谱视窗 (Score Viewport & Amber Focus Box)
+   ========================================================================== */
+.score-viewport-container {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+  background: #121215;
+  padding: 16px 0 32px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  -webkit-overflow-scrolling: touch;
+}
+
+.score-deck {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  max-width: 1241px;
+}
+
+.score-page-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 1080px;
+  aspect-ratio: 1241 / 1754;
+  background: #fff;
+  border-radius: 6px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.score-page-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* 琥珀金半透明柔光小节聚焦框 */
+.measure-focus-box {
+  position: absolute;
+  border: 2px solid rgba(245, 158, 11, 0.85);
+  background: rgba(245, 158, 11, 0.10);
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.28);
+  border-radius: 4px;
+  pointer-events: none;
+  transition: all 0.16s ease-out;
+  z-index: 10;
+}
+
+/* 小节点击跳转透明覆盖层 */
+.measure-click-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
+}
+
+.measure-hit-area {
+  position: absolute;
+  cursor: pointer;
+  background: transparent;
+}
+
+.measure-hit-area:hover {
+  background: rgba(245, 158, 11, 0.05);
+}
+
+/* ==========================================================================
+   4. 88键全音域真钢触感键盘与全量唱名标牌系统 (88-Key Tactile Piano Deck)
+   ========================================================================== */
+.keyboard-section {
+  flex-shrink: 0;
+  height: 185px;
+  background: #09090b;
+  border-top: 1px solid var(--border-subtle);
+  position: relative;
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.6);
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow-x: auto;
+  overflow-y: hidden;
+  z-index: 25;
+  -webkit-overflow-scrolling: touch;
+}
+
+.keyboard-frame {
+  display: flex;
+  position: relative;
+  height: 100%;
+  width: 100%;
+  /* 88键模式下最小宽度保障每键舒适触控，在大屏上自适应撑满 */
+  min-width: 1300px;
+  margin: 0 auto;
+  padding: 0 2px;
+}
+
+/* 白键 (自适应弹性充满屏幕) */
+.piano-key-white {
+  position: relative;
+  flex: 1 0 22px;
+  min-width: 22px;
+  height: 100%;
+  background: linear-gradient(180deg, #ffffff 0%, #f4f4f5 96%, #e4e4e7 100%);
+  border-right: 1px solid rgba(0, 0, 0, 0.16);
+  border-bottom: 3px solid #d4d4d8;
+  border-radius: 0 0 4px 4px;
+  box-shadow: var(--shadow-key);
+  cursor: pointer;
+  transition: background 0.08s ease, transform 0.08s ease, box-shadow 0.08s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 10px;
+}
+
+.piano-key-white:active {
+  box-shadow: var(--shadow-key-pressed);
+  transform: translateY(1.5px);
+  background: #e4e4e7;
+}
+
+/* 白键双层信息标牌 */
+.white-key-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  pointer-events: none;
+}
+
+.white-key-label .solfege-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: #52525b;
+  letter-spacing: -0.2px;
+  transition: color 0.1s ease;
+}
+
+.white-key-label .pitch-name {
+  font-size: 8.5px;
+  font-weight: 500;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 八度 C 地标标记 */
+.octave-c-marker {
+  position: absolute;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+/* 中央 C4 (Middle C) 专属地标金点 */
+.middle-c-marker {
+  position: absolute;
+  top: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+}
+
+/* 黑键 */
+.piano-key-black {
+  position: absolute;
+  width: 20px;
+  height: 62%;
+  background: linear-gradient(180deg, #27272a 0%, #18181b 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 0 0 4px 4px;
+  box-shadow: 0 5px 10px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  z-index: 2;
+  transition: background 0.08s ease, transform 0.08s ease, box-shadow 0.08s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 7px;
+}
+
+.piano-key-black:active {
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.85);
+  transform: translateY(1.5px);
+  background: #09090b;
+}
+
+/* 黑键半音唱名标牌 */
+.black-key-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  pointer-events: none;
+}
+
+.black-key-label .solfege-name {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(244, 244, 245, 0.82);
+  letter-spacing: -0.2px;
+  transition: color 0.1s ease, text-shadow 0.1s ease;
+}
+
+.black-key-label .pitch-name {
+  font-size: 7.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 双手激活双色高亮体系 */
+/* 左手海蓝高亮 */
+.piano-key-white.active-lh {
+  background: linear-gradient(180deg, #e0f2fe 0%, #bae6fd 100%) !important;
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.65), 0 0 12px rgba(56, 189, 248, 0.45) !important;
+}
+.piano-key-white.active-lh .white-key-label .solfege-name {
+  color: #0284c7 !important;
+  font-weight: 800;
+}
+
+.piano-key-black.active-lh {
+  background: linear-gradient(180deg, #0369a1 0%, #075985 100%) !important;
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.65), 0 0 12px rgba(56, 189, 248, 0.45) !important;
+}
+.piano-key-black.active-lh .black-key-label .solfege-name {
+  color: #38bdf8 !important;
+  text-shadow: 0 0 8px rgba(56, 189, 248, 0.95);
+  font-weight: 800;
+}
+
+/* 右手暖金高亮 */
+.piano-key-white.active-rh {
+  background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%) !important;
+  box-shadow: inset 0 0 14px rgba(251, 191, 36, 0.65), 0 0 12px rgba(251, 191, 36, 0.45) !important;
+}
+.piano-key-white.active-rh .white-key-label .solfege-name {
+  color: #d97706 !important;
+  font-weight: 800;
+}
+
+.piano-key-black.active-rh {
+  background: linear-gradient(180deg, #b45309 0%, #92400e 100%) !important;
+  box-shadow: inset 0 0 14px rgba(251, 191, 36, 0.65), 0 0 12px rgba(251, 191, 36, 0.45) !important;
+}
+.piano-key-black.active-rh .black-key-label .solfege-name {
+  color: #fbbf24 !important;
+  text-shadow: 0 0 8px rgba(251, 191, 36, 0.95);
+  font-weight: 800;
+}
+
+/* 暂停时常驻候选音符提示 (Candidate Keys) */
+.piano-key-white.candidate-key {
+  border-bottom: 3px solid #f59e0b;
+}
+.piano-key-white.candidate-key .white-key-label .solfege-name {
+  color: #d97706;
+  font-weight: 800;
+}
+.piano-key-black.candidate-key .black-key-label .solfege-name {
+  color: #fbbf24;
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   5. 乐理符号速查字典弹窗 (Refactoring UI Modal Recipe)
+   ========================================================================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  padding: 16px;
+}
+
+.modal-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.modal-dialog {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  width: 100%;
+  max-width: 760px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  animation: modalSlideUp 0.2s ease-out;
+}
+
+@keyframes modalSlideUp {
+  from { transform: translateY(12px) scale(0.98); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.modal-header {
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+}
+
+.modal-close-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.modal-search-bar {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.search-input {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.search-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.category-pills {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.cat-pill {
+  padding: 3px 10px;
+  border-radius: 9999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+
+.cat-pill.active {
+  background: var(--accent-primary);
+  color: #000;
+  font-weight: 600;
+  border-color: var(--accent-primary);
+}
+
+.modal-body {
+  padding: var(--space-4);
+  overflow-y: auto;
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--space-3);
+}
+
+.symbol-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease;
+}
+
+.symbol-card:hover {
+  border-color: var(--border-light);
+}
+
+.symbol-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.symbol-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.symbol-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.symbol-badge-featured {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.symbol-glyph {
+  font-size: 26px;
+  color: var(--accent-primary);
+  line-height: 1.2;
+}
+
+.symbol-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.symbol-tip {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: rgba(0, 0, 0, 0.2);
+  padding: 4px 8px;
+  border-radius: 4px;
+  border-left: 2px solid var(--accent-primary);
+}
+
+.usage-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.usage-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.usage-url-box {
+  display: flex;
+  gap: var(--space-2);
+}
+.url-copy-input {
+  flex: 1;
+  padding: 8px 12px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: #38bdf8;
+  font-family: monospace;
+  font-size: 12px;
+  outline: none;
+}
+.copy-btn {
+  padding: 8px 14px;
+  background: var(--accent-primary);
+  color: #000;
+  font-weight: 600;
+  font-size: 12px;
+  border-radius: 6px;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.1s ease;
+}
+.copy-btn:hover {
+  background: var(--accent-primary-hover);
+}
+.copy-btn:active {
+  transform: scale(0.96);
+}
+.usage-steps {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.8;
+  padding-left: 18px;
+}
+.usage-tip {
+  font-size: 11px;
+  color: #fbbf24;
+  line-height: 1.5;
+}
+
+/* ==========================================================================
+   6. 移动端与 iPad 响应式适配
+   ========================================================================== */
+@media (max-width: 768px) {
+  .brand-meta {
+    display: none;
+  }
+  .toolbar-bar {
+    padding: 6px var(--space-2);
+    gap: var(--space-2);
+  }
+  .controls-group {
+    gap: var(--space-1);
+  }
+  .slider-control-item input[type="range"] {
+    width: 55px;
+  }
+  .keyboard-section {
+    height: 155px;
+  }
+  .piano-key-white {
+    min-width: 20px;
+  }
+  .piano-key-black {
+    width: 16px;
+  }
+}

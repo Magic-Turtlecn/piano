@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<!--
+  Refactoring UI Constraint Brief (Workflow B):
+  - Existing System: Zinc Dark Studio Palette (#09090b base, #18181b surface, #27272a subtle,
+    #f4f4f5 / #a1a1aa / #71717a 3-tier text, #f59e0b Amber primary CTA), 4px/8px spacing scale,
+    light-from-above top highlight + tight shadow.
+  - Content Ranking:
+    1. Primary: Song title + single primary CTA per card ("开始研习")
+    2. Secondary: Composer, key, tempo, measure count metadata
+    3. Tertiary: Search filter, description, iPad Fullscreen guide button
+  - Separation: Elevated card surface (#18181b) on #09090b canvas + top highlight edge (no redundant heavy borders).
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="钢琴研习曲库">
+  <title>交互式钢琴研习曲库</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎹</text></svg>">
+  <style>
+    :root {
+      --bg-base: #09090b;
+      --bg-surface: #18181b;
+      --bg-subtle: #27272a;
+      --bg-hover: #3f3f46;
+
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-top-highlight: rgba(255, 255, 255, 0.14);
+
+      --text-primary: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+
+      --accent-primary: #f59e0b;
+      --accent-primary-hover: #d97706;
+      --accent-text: #fbbf24;
+
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-6: 24px;
+      --space-8: 32px;
+      --space-12: 48px;
+
+      --radius-md: 10px;
+      --radius-lg: 14px;
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 20px -4px rgba(0, 0, 0, 0.5);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      min-height: 100dvh;
+      background-color: var(--bg-base);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      padding-bottom: env(safe-area-inset-bottom, 24px);
+    }
+
+    /* 顶部栏 */
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(24, 24, 27, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: max(12px, env(safe-area-inset-top)) var(--space-6) 12px;
+    }
+
+    .top-bar-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-4);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border-top-highlight);
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    .ghost-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      min-height: 40px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-top-color: var(--border-top-highlight);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .ghost-btn:hover {
+      background: var(--bg-hover);
+    }
+
+    /* 主容器 */
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: var(--space-8) var(--space-6) var(--space-12);
+    }
+
+    /* 头部概览与搜索 */
+    .hero-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: var(--space-6);
+      margin-bottom: var(--space-8);
+    }
+
+    .hero-title {
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+      margin-bottom: var(--space-2);
+    }
+
+    .hero-desc {
+      font-size: 14px;
+      color: var(--text-secondary);
+      max-width: 48ch;
+    }
+
+    .search-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 300px;
+    }
+
+    .search-input {
+      width: 100%;
+      min-height: 42px;
+      padding: 10px 14px 10px 38px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35);
+      color: var(--text-primary);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    .search-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .search-input:focus {
+      border-color: var(--accent-primary);
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      font-size: 14px;
+      pointer-events: none;
+    }
+
+    /* 分组标题 */
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: var(--space-4);
+    }
+
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .count-badge {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 曲目卡片网格 */
+    .song-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: var(--space-6);
+    }
+
+    .song-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-surface);
+      border-radius: var(--radius-lg);
+      border-top: 1px solid var(--border-top-highlight);
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+      transition: transform 0.18s ease, background-color 0.18s ease;
+    }
+
+    .song-card:hover {
+      transform: translateY(-2px);
+      background: #1d1d21;
+    }
+
+    .card-preview {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: #111114;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .card-preview img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 12%;
+      opacity: 0.88;
+      filter: contrast(1.03);
+      transition: transform 0.25s ease, opacity 0.2s ease;
+    }
+
+    .song-card:hover .card-preview img {
+      transform: scale(1.02);
+      opacity: 0.96;
+    }
+
+    .card-preview::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to bottom, rgba(9, 9, 11, 0) 55%, rgba(24, 24, 27, 0.92) 100%);
+      pointer-events: none;
+    }
+
+    .preview-composer {
+      position: absolute;
+      left: var(--space-4);
+      bottom: var(--space-3);
+      z-index: 2;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      background: rgba(9, 9, 11, 0.72);
+      backdrop-filter: blur(6px);
+      padding: 3px 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .card-body {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      padding: var(--space-6);
+    }
+
+    .card-title-group {
+      margin-bottom: var(--space-3);
+    }
+
+    .card-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.25;
+    }
+
+    .card-subtitle {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .card-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      line-height: 1.6;
+      margin-bottom: var(--space-4);
+    }
+
+    /* 参数行 */
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2) var(--space-4);
+      padding: var(--space-3) 0;
+      margin-top: auto;
+      margin-bottom: var(--space-4);
+      border-top: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-row strong {
+      color: var(--text-secondary);
+      font-weight: 600;
+      margin-left: 4px;
+    }
+
+    /* 主按钮 (唯一主行动 CTA per card) */
+    .primary-link-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--radius-md);
+      background: var(--accent-primary);
+      color: #18181b;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      box-shadow: var(--shadow-sm);
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .primary-link-btn:hover {
+      background: var(--accent-primary-hover);
+    }
+
+    .primary-link-btn:active {
+      transform: translateY(1px);
+    }
+
+    /* 空状态 */
+    .empty-state {
+      display: none;
+      text-align: center;
+      padding: var(--space-12) var(--space-6);
+      background: var(--bg-surface);
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .empty-state-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: var(--space-2);
+    }
+
+    .empty-state-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* iPad 指南弹窗 */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(6px);
+      align-items: center;
+      justify-content: center;
+      padding: var(--space-4);
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-dialog {
+      width: 100%;
+      max-width: 520px;
+      background: var(--bg-surface);
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-subtle);
+      border-top-color: var(--border-top-highlight);
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
+      overflow: hidden;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--space-4) var(--space-6);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .modal-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .modal-close {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      border: none;
+      color: var(--text-secondary);
+      font-size: 16px;
+      cursor: pointer;
+    }
+
+    .modal-close:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .modal-body {
+      padding: var(--space-6);
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .guide-steps {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-3);
+      margin-bottom: var(--space-4);
+    }
+
+    .guide-steps li {
+      padding: var(--space-3) var(--space-4);
+      background: var(--bg-base);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .guide-steps strong {
+      color: var(--text-primary);
+    }
+
+    .guide-note {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+
+    @media (max-width: 640px) {
+      .container {
+        padding: var(--space-6) var(--space-4) var(--space-8);
+      }
+
+      .hero-title {
+        font-size: 24px;
+      }
+
+      .search-wrap {
+        max-width: none;
+      }
+
+      .song-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="top-bar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">🎹</div>
+        <div>
+          <div class="brand-name">钢琴研习曲库</div>
+          <div class="brand-sub">原版五线谱 · 真钢音色 · iPad 全屏练琴</div>
+        </div>
+      </div>
+      <button class="ghost-btn" id="openGuideBtn" type="button">
+        <span aria-hidden="true">📱</span>
+        <span>iPad 添加到桌面</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero-row">
+      <div>
+        <h1 class="hero-title">我的交互式钢琴谱</h1>
+        <p class="hero-desc">无需启动本地服务，打开即可在 iPad 与电脑上同步看谱、分声部练习与真钢音色跟弹。</p>
+      </div>
+      <div class="search-wrap" id="searchWrap">
+        <span class="search-icon" aria-hidden="true">🔍</span>
+        <input
+          type="search"
+          id="searchInput"
+          class="search-input"
+          placeholder="搜索曲名或作曲家…"
+          aria-label="搜索曲名或作曲家"
+        >
+      </div>
+    </section>
+
+    <div class="section-header">
+      <span class="section-label">已收录曲目</span>
+      <span class="count-badge" id="songCount">0 首</span>
+    </div>
+
+    <div class="song-grid" id="songGrid"></div>
+
+    <div class="empty-state" id="emptyState">
+      <div class="empty-state-title">没有找到匹配的曲目</div>
+      <div class="empty-state-desc">试试清空搜索框，或输入“石进”查看当前已收录的全部曲谱。</div>
+    </div>
+  </main>
+
+  <div class="modal-backdrop" id="guideModal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title" id="guideTitle">📱 iPad 全屏练琴设置指南</div>
+        <button class="modal-close" id="closeGuideBtn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="guide-steps">
+          <li><strong>1. 用 Safari 打开本页面：</strong>将本网址加入书签，或直接点击右上角分享按钮。</li>
+          <li><strong>2. 添加到主屏幕：</strong>在分享菜单中选择<strong>「添加到主屏幕」</strong>，即可在 iPad 桌面生成独立图标。</li>
+          <li><strong>3. 离线/全屏练琴：</strong>从桌面图标打开即可全屏无地址栏运行；以后新增曲目时，打开曲库自动同步更新。</li>
+        </ol>
+        <p class="guide-note">提示：如果新曲目刚发布后页面仍显示旧列表，在页面下拉刷新或重新打开一次即可。</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="songs.js?v=1"></script>
+  <script>
+    (function () {
+      const songs = Array.isArray(window.PIANO_LIBRARY) ? window.PIANO_LIBRARY : [];
+      const grid = document.getElementById("songGrid");
+      const emptyState = document.getElementById("emptyState");
+      const songCount = document.getElementById("songCount");
+      const searchInput = document.getElementById("searchInput");
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function render(filterText) {
+        const q = (filterText || "").trim().toLowerCase();
+        const filtered = songs.filter((song) => {
+          if (!q) return true;
+          return [song.title, song.subtitle, song.composer, song.key]
+            .filter(Boolean)
+            .some((field) => field.toLowerCase().includes(q));
+        });
+
+        songCount.textContent = `${filtered.length} 首`;
+
+        if (filtered.length === 0) {
+          grid.innerHTML = "";
+          emptyState.style.display = "block";
+          return;
+        }
+
+        emptyState.style.display = "none";
+        grid.innerHTML = filtered.map((song) => `
+          <article class="song-card">
+            <div class="card-preview">
+              <img src="${escapeHtml(song.cover)}" alt="${escapeHtml(song.title)} 乐谱预览" loading="lazy">
+              <span class="preview-composer">${escapeHtml(song.composer)}</span>
+            </div>
+            <div class="card-body">
+              <div class="card-title-group">
+                <h2 class="card-title">${escapeHtml(song.title)}</h2>
+                <div class="card-subtitle">${escapeHtml(song.subtitle || "")}</div>
+              </div>
+              <p class="card-desc">${escapeHtml(song.description || "")}</p>
+              <div class="meta-row">
+                <span>调性<strong>${escapeHtml(song.key)}</strong></span>
+                <span>原速<strong>♩=${escapeHtml(song.bpm)}</strong></span>
+                <span>篇幅<strong>${escapeHtml(song.measures)} 小节 / ${escapeHtml(song.pages)} 页</strong></span>
+              </div>
+              <a class="primary-link-btn" href="${escapeHtml(song.path)}">
+                <span>▶</span>
+                <span>进入交互研习</span>
+              </a>
+            </div>
+          </article>
+        `).join("");
+      }
+
+      searchInput.addEventListener("input", (e) => render(e.target.value));
+
+      const modal = document.getElementById("guideModal");
+      document.getElementById("openGuideBtn").addEventListener("click", () => modal.classList.add("open"));
+      document.getElementById("closeGuideBtn").addEventListener("click", () => modal.classList.remove("open"));
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) modal.classList.remove("open");
+      });
+
+      render("");
+    })();
+  </script>
+</body>
+</html>

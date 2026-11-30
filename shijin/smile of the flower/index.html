@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="花的微笑">
+  <title>《花的微笑》- 石进 · 专业交互式钢琴研习所</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎹</text></svg>">
+  <link rel="stylesheet" href="styles.css?v=4">
+</head>
+<body>
+  <div id="appRoot">
+    <!-- 1. 顶部状态栏 (Header Bar) -->
+    <header class="header-bar">
+      <div class="brand-section">
+        <span class="brand-title">《花的微笑》</span>
+        <span class="brand-pill">石进</span>
+        <span class="brand-pill brand-pill-gold">真钢音色 · FluidR3 GM</span>
+      </div>
+
+      <div class="meta-badges">
+        <span class="meta-item">调性 <strong>g小调 (♭B, ♭E)</strong></span>
+        <span class="meta-item">节拍 <strong>4/4</strong></span>
+        <span class="meta-item">原速 <strong>♩=97</strong></span>
+      </div>
+
+      <div class="header-actions">
+        <button class="ghost-btn" id="openUsageModalBtn">
+          <span>📱</span>
+          <span>iPad 访问指南</span>
+        </button>
+        <button class="ghost-btn" id="openTheoryModalBtn">
+          <span>📖</span>
+          <span>乐谱符号速查</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 2. 主控制台工具栏 (Console Toolbar) -->
+    <div class="toolbar-bar">
+      <!-- 走带控制 (Transport Controls) -->
+      <div class="transport-group">
+        <button class="icon-btn" id="rewindBtn" title="回到开头 (⏮)">⏮</button>
+        <button class="icon-btn" id="prevMeasureBtn" title="上一小节 (◀)">◀</button>
+        <!-- 唯一核心主行动按键 (Primary Action CTA) -->
+        <button class="primary-play-btn" id="playBtn" title="播放 / 暂停 (空格键)">▶</button>
+        <button class="icon-btn" id="nextMeasureBtn" title="下一小节 (▶)">▶</button>
+        <div class="measure-counter-badge">
+          <span id="measureDisplay">1 / 84</span>
+        </div>
+      </div>
+
+      <!-- 研习参数与控制组 -->
+      <div class="controls-group">
+        <!-- 乐章跳转 -->
+        <select class="custom-select" id="sectionSelect" title="乐章跳转"></select>
+
+        <!-- 双手声部胶囊分段控制器 (Segmented Control) -->
+        <div class="segmented-control" id="handsSegmentedControl">
+          <button class="active" data-hand="both">双手合奏</button>
+          <button data-hand="rh_only">仅右手 (旋律)</button>
+          <button data-hand="lh_only">仅左手 (伴奏)</button>
+        </div>
+
+        <!-- 琴键音域范围切换分段控制器 -->
+        <div class="segmented-control" id="keyboardRangeControl" title="琴键音域模式">
+          <button class="active" data-range="88">88键 (全琴)</button>
+          <button data-range="61">61键</button>
+          <button data-range="focus">曲目聚焦</button>
+        </div>
+
+        <!-- BPM 节拍速度调节 (滑块 + 原速一键复位) -->
+        <div class="slider-control-item" title="调节播放速度 (BPM)">
+          <span>速度</span>
+          <input type="range" id="bpmSlider" min="50" max="160" step="2" value="97">
+          <span class="slider-val-badge" id="bpmDisplay">♩=97</span>
+          <button class="reset-badge-btn" id="resetBpmBtn" style="display: none;" title="恢复原速 ♩=97">复位</button>
+        </div>
+
+        <!-- 音量调节 -->
+        <div class="slider-control-item" title="主音量增益">
+          <span>音量</span>
+          <input type="range" id="volSlider" min="0" max="150" step="5" value="100">
+          <span class="slider-val-badge" id="volDisplay" style="min-width: 40px;">100%</span>
+        </div>
+
+        <!-- 循环模式 -->
+        <label class="toggle-label" title="小节循环练习">
+          <input type="checkbox" id="loopCheck">
+          <span>循环</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 3. 原版乐谱视窗 (Score Viewport) -->
+    <main class="score-viewport-container" id="scoreViewportContainer">
+      <div class="score-deck" id="scoreDeck">
+        <!-- 由 app.js 动态挂载 page_1.png 至 page_4.png 及琥珀金对焦框 -->
+      </div>
+    </main>
+
+    <!-- 4. 88键全音域真钢触感键盘与全量唱名标牌系统 (88-Key Tactile Piano Deck) -->
+    <section class="keyboard-section" id="keyboardSection">
+      <div class="keyboard-frame" id="pianoKeysFrame">
+        <!-- 由 app.js 动态挂载 88键真钢物理按键与全量 Do-Re-Mi 标牌 -->
+      </div>
+    </section>
+  </div>
+
+  <!-- 5. 乐谱符号速查字典弹窗 (Refactoring UI Modal) -->
+  <div class="modal-backdrop" id="theoryModalBackdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span>📖</span>
+          <span>《花的微笑》乐谱符号速查字典</span>
+        </div>
+        <button class="modal-close-btn" id="closeTheoryModalBtn">✕</button>
+      </div>
+
+      <div class="modal-search-bar">
+        <input type="text" class="search-input" id="theorySearchInput" placeholder="输入符号名称、俗名或外号 (如: 两只降号、弱起小节、8va虚线、波浪琶音、踏板)...">
+        <div class="category-pills" id="categoryPills">
+          <button class="cat-pill active" data-cat="all">全部符号</button>
+          <button class="cat-pill" data-cat="featured">⭐ 本曲重点 / 新手常问</button>
+          <button class="cat-pill" data-cat="pedal">踏板记号</button>
+          <button class="cat-pill" data-cat="touch">触键与表情</button>
+          <button class="cat-pill" data-cat="rest">休止符</button>
+          <button class="cat-pill" data-cat="clef">谱号与调号</button>
+        </div>
+      </div>
+
+      <div class="modal-body" id="theoryModalBody">
+        <!-- 由 app.js 动态渲染符号词条 -->
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. iPad 访问与使用说明弹窗 (Refactoring UI Modal) -->
+  <div class="modal-backdrop" id="usageModalBackdrop">
+    <div class="modal-dialog" style="max-width: 620px;">
+      <div class="modal-header">
+        <div class="modal-title">
+          <span>📱</span>
+          <span>《花的微笑》iPad 全屏练琴与实时访问指南</span>
+        </div>
+        <button class="modal-close-btn" id="closeUsageModalBtn">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 16px; padding: 20px;">
+        <div class="usage-card">
+          <div class="usage-card-title">★ 实时访问网址 (已自动同步当前服务)</div>
+          <div class="usage-url-box">
+            <input type="text" id="livePublicUrlInput" readonly value="" class="url-copy-input">
+            <button class="copy-btn" id="copyPublicUrlBtn">一键复制</button>
+          </div>
+          <div class="usage-tip">💡 只要电脑端黑窗口后台保持运行，该网址即可随时访问。启动时已自动复制到剪贴板！</div>
+        </div>
+
+        <div class="usage-card">
+          <div class="usage-card-title">★ iPad 沉浸式全屏研习姿势 (🌟 强烈推荐)</div>
+          <ol class="usage-steps">
+            <li><strong>步骤 1：</strong>在 iPad 的 <strong>Safari 浏览器</strong>中打开上方公网网址。</li>
+            <li><strong>步骤 2：</strong>轻点 Safari 右上角的<strong>【分享】图标</strong>（带向上箭头的方框）。</li>
+            <li><strong>步骤 3：</strong>向下轻滑，选择<strong>【添加到主屏幕】(Add to Home Screen)</strong>。</li>
+            <li><strong>步骤 4：</strong>桌面生成《花的微笑》独立图标，点击即可 <strong>100% 全屏 Standalone 运行</strong>，彻底消除地址栏干扰！</li>
+          </ol>
+        </div>
+
+        <div class="usage-card">
+          <div class="usage-card-title">★ 常用练习快捷键与触控手势</div>
+          <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.8;">
+            <div>• <strong>空格键 (Space)</strong>：快速播放 / 暂停</div>
+            <div>• <strong>乐谱轻触</strong>：点击乐谱上任意小节，立即瞬移对焦至该小节</div>
+            <div>• <strong>琴键轻触</strong>：点击琴键即刻发出真实三角钢琴音色与唱名微脉冲反馈</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 核心数据与脚本依赖 (附带版本号防 iPad Safari 缓存) -->
+  <script src="assets/acoustic_grand_piano.js?v=4"></script>
+  <script src="measureBoxes.js?v=4"></script>
+  <script src="scoreData.js?v=4"></script>
+  <script src="synth.js?v=4"></script>
+  <script src="app.js?v=4"></script>
+</body>
+</html>
