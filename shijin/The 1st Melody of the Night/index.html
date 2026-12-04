@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="夜的钢琴曲一">
   <title>《夜的钢琴曲一》- 石进 · 专业交互式钢琴研习所</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <div id="appRoot">
@@ -33,62 +33,32 @@
       </div>
     </header>
 
-    <!-- 2. 主控制台工具栏 (Console Toolbar) -->
-    <div class="toolbar-bar">
-      <!-- 走带控制 (Transport Controls) -->
-      <div class="transport-group">
-        <button class="icon-btn" id="rewindBtn" title="回到开头 (⏮)">⏮</button>
-        <button class="icon-btn" id="prevMeasureBtn" title="上一小节 (◀)">◀</button>
-        <!-- 唯一核心主行动按键 (Primary Action CTA) -->
-        <button class="primary-play-btn" id="playBtn" title="播放 / 暂停 (空格键)">▶</button>
-        <button class="icon-btn" id="nextMeasureBtn" title="下一小节 (▶)">▶</button>
-        <div class="measure-counter-badge">
-          <span id="measureDisplay">1 / 52</span>
-        </div>
-      </div>
-
-      <!-- 研习参数与控制组 -->
-      <div class="controls-group">
-        <!-- 乐章跳转 -->
+    <!-- 2. 辅助设定栏 (Secondary Setup Strip: 乐章 · 声部 · 音域 · 音量) -->
+    <div class="setup-bar" aria-label="曲谱与键盘设定">
+      <div class="setup-group">
         <select class="custom-select" id="sectionSelect" title="乐章跳转"></select>
 
         <!-- 双手声部胶囊分段控制器 (Segmented Control) -->
-        <div class="segmented-control" id="handsSegmentedControl">
+        <div class="segmented-control" id="handsSegmentedControl" title="选择播放与高亮声部">
           <button class="active" data-hand="both">双手合奏</button>
-          <button data-hand="rh_only">仅右手 (旋律)</button>
-          <button data-hand="lh_only">仅左手 (伴奏)</button>
+          <button data-hand="rh_only" title="仅右手主旋律">仅右手</button>
+          <button data-hand="lh_only" title="仅左手伴奏">仅左手</button>
         </div>
+      </div>
 
+      <div class="setup-group">
         <!-- 琴键音域范围切换分段控制器 -->
         <div class="segmented-control" id="keyboardRangeControl" title="琴键音域模式">
-          <button class="active" data-range="88">88键 (全琴)</button>
-          <button data-range="61">61键</button>
-          <button data-range="focus">曲目聚焦</button>
-        </div>
-
-        <!-- BPM 节拍速度调节 (滑块 + 原速一键复位) -->
-        <div class="slider-control-item" title="调节播放速度 (BPM)">
-          <span>速度</span>
-          <input type="range" id="bpmSlider" min="50" max="180" step="2" value="120">
-          <span class="slider-val-badge" id="bpmDisplay">♩=120</span>
-          <button class="reset-badge-btn" id="resetBpmBtn" style="display: none;" title="恢复原速 ♩=120">复位</button>
+          <button class="active" data-range="88" title="88键全音域">88键</button>
+          <button data-range="61" title="61键标准范围">61键</button>
+          <button data-range="focus" title="聚焦本曲实际音域">曲目聚焦</button>
         </div>
 
         <!-- 音量调节 -->
         <div class="slider-control-item" title="主音量增益">
           <span>音量</span>
           <input type="range" id="volSlider" min="0" max="150" step="5" value="100">
-          <span class="slider-val-badge" id="volDisplay" style="min-width: 40px;">100%</span>
-        </div>
-
-        <!-- 循环模式 (开关 + 点击选段 A-B 循环) -->
-        <div class="loop-control-group" id="loopControlGroup">
-          <label class="toggle-label" title="开启/关闭小节区间循环">
-            <input type="checkbox" id="loopCheck">
-            <span>循环</span>
-          </label>
-          <button class="loop-pick-btn" id="loopPickBtn" type="button" title="点击乐谱中的起始与结束小节来设定循环区间">选段</button>
-          <span class="loop-range-badge" id="loopRangeBadge" style="display: none;" title="当前循环小节区间（点击跳至起点）"></span>
+          <span class="slider-val-badge" id="volDisplay" style="min-width: 38px;">100%</span>
         </div>
       </div>
     </div>
@@ -105,7 +75,46 @@
       </div>
     </main>
 
-    <!-- 4. 88键全音域真钢触感键盘与全量唱名标牌系统 (88-Key Tactile Piano Deck) -->
+    <!-- 4. 核心练琴控制台 (Primary Practice Dock: 循环 · 播放走带 · 速度) -->
+    <div class="practice-dock" aria-label="核心练琴控制台">
+      <div class="dock-slot dock-slot-left">
+        <!-- 循环模式 (开关 + 点击选段 A-B 循环) -->
+        <div class="loop-control-group" id="loopControlGroup">
+          <label class="toggle-label" title="开启/关闭小节区间循环">
+            <input type="checkbox" id="loopCheck">
+            <span>循环</span>
+          </label>
+          <button class="loop-pick-btn" id="loopPickBtn" type="button" title="点击乐谱中的起始与结束小节来设定循环区间">选段</button>
+          <span class="loop-range-badge" id="loopRangeBadge" style="display: none;" title="当前循环小节区间（点击跳至起点）"></span>
+        </div>
+      </div>
+
+      <div class="dock-slot dock-slot-center">
+        <!-- 走带控制 (Transport Controls) -->
+        <div class="transport-group">
+          <button class="icon-btn" id="rewindBtn" title="回到开头 (⏮)">⏮</button>
+          <button class="icon-btn" id="prevMeasureBtn" title="上一小节 (◀)">◀</button>
+          <!-- 唯一核心主行动按键 (Primary Action CTA) -->
+          <button class="primary-play-btn" id="playBtn" title="播放 / 暂停 (空格键)">▶</button>
+          <button class="icon-btn" id="nextMeasureBtn" title="下一小节 (▶)">▶</button>
+          <div class="measure-counter-badge">
+            <span id="measureDisplay">1 / 52</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="dock-slot dock-slot-right">
+        <!-- BPM 节拍速度调节 (滑块 + 原速一键复位) -->
+        <div class="slider-control-item tempo-control-item" title="调节播放速度 (BPM)">
+          <span>速度</span>
+          <input type="range" id="bpmSlider" min="50" max="180" step="2" value="120">
+          <span class="slider-val-badge" id="bpmDisplay">♩=120</span>
+          <button class="reset-badge-btn" id="resetBpmBtn" style="display: none;" title="恢复原速 ♩=120">复位</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. 88键全音域真钢触感键盘与全量唱名标牌系统 (88-Key Tactile Piano Deck) -->
     <section class="keyboard-section" id="keyboardSection">
       <div class="keyboard-frame" id="pianoKeysFrame">
         <!-- 由 app.js 动态挂载 88键真钢物理按键与全量 Do-Re-Mi 标牌 -->
