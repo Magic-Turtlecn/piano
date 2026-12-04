@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="花的微笑">
   <title>《花的微笑》- 石进 · 专业交互式钢琴研习所</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎹</text></svg>">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <div id="appRoot">
@@ -86,16 +86,25 @@
           <span class="slider-val-badge" id="volDisplay" style="min-width: 40px;">100%</span>
         </div>
 
-        <!-- 循环模式 -->
-        <label class="toggle-label" title="小节循环练习">
-          <input type="checkbox" id="loopCheck">
-          <span>循环</span>
-        </label>
+        <!-- 循环模式 (开关 + 点击选段 A-B 循环) -->
+        <div class="loop-control-group" id="loopControlGroup">
+          <label class="toggle-label" title="开启/关闭小节区间循环">
+            <input type="checkbox" id="loopCheck">
+            <span>循环</span>
+          </label>
+          <button class="loop-pick-btn" id="loopPickBtn" type="button" title="点击乐谱中的起始与结束小节来设定循环区间">选段</button>
+          <span class="loop-range-badge" id="loopRangeBadge" style="display: none;" title="当前循环小节区间（点击跳至起点）"></span>
+        </div>
       </div>
     </div>
 
     <!-- 3. 原版乐谱视窗 (Score Viewport) -->
     <main class="score-viewport-container" id="scoreViewportContainer">
+      <div class="loop-pick-hint" id="loopPickHint" style="display: none;">
+        <span class="loop-pick-dot" aria-hidden="true"></span>
+        <span class="loop-pick-hint-text" id="loopPickHintText">请点击乐谱中的【起始小节】</span>
+        <button class="loop-pick-cancel-btn" id="cancelLoopPickBtn" type="button">取消</button>
+      </div>
       <div class="score-deck" id="scoreDeck">
         <!-- 由 app.js 动态挂载 page_1.png 至 page_4.png 及琥珀金对焦框 -->
       </div>
@@ -173,6 +182,7 @@
           <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.8;">
             <div>• <strong>空格键 (Space)</strong>：快速播放 / 暂停</div>
             <div>• <strong>乐谱轻触</strong>：点击乐谱上任意小节，立即瞬移对焦至该小节</div>
+            <div>• <strong>点选循环</strong>：点击工具栏「选段」后，依次点击乐谱起始与结束小节即可区间循环</div>
             <div>• <strong>琴键轻触</strong>：点击琴键即刻发出真实三角钢琴音色与唱名微脉冲反馈</div>
           </div>
         </div>
@@ -185,6 +195,6 @@
   <script src="measureBoxes.js?v=4"></script>
   <script src="scoreData.js?v=4"></script>
   <script src="synth.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

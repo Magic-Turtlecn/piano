@@ -24,6 +24,8 @@
   --accent-primary-hover: #d97706; /* 核心悬停 (Amber 600) */
   --accent-lh: #38bdf8;            /* 左手海蓝高亮 (Sky 400) */
   --accent-rh: #fbbf24;            /* 右手暖金高亮 (Amber 400) */
+  --accent-loop: #10b981;          /* 区间循环翡翠绿 (Emerald 500) */
+  --accent-loop-text: #34d399;     /* 循环文字与高亮 (Emerald 400) */
   
   /* 空间比例尺 (4px/8px Scale) */
   --space-1: 4px;
@@ -380,6 +382,129 @@ input[type="range"]::-webkit-slider-thumb:hover {
   cursor: pointer;
 }
 
+/* 区间选段循环控制组 */
+.loop-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-subtle);
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  transition: border-color 0.15s ease;
+}
+
+.loop-control-group.loop-active {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.loop-control-group.loop-waiting {
+  border-color: var(--accent-loop);
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.35);
+}
+
+.loop-pick-btn {
+  padding: 3px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+
+.loop-pick-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-light);
+}
+
+.loop-pick-btn.active {
+  background: var(--accent-loop);
+  border-color: var(--accent-loop);
+  color: #09090b;
+}
+
+.loop-range-badge {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: var(--accent-loop-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.loop-range-badge:hover {
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.loop-range-badge.disabled {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+}
+
+/* 乐谱视窗顶部点选循环提示条 */
+.loop-pick-hint {
+  position: sticky;
+  top: 8px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 14px;
+  background: rgba(24, 24, 27, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  border-radius: 9999px;
+  box-shadow: var(--shadow-lg);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  max-width: calc(100% - 24px);
+}
+
+.loop-pick-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-loop);
+  box-shadow: 0 0 8px var(--accent-loop);
+  flex-shrink: 0;
+}
+
+.loop-pick-hint-text {
+  line-height: 1.3;
+}
+
+.loop-pick-cancel-btn {
+  padding: 3px 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+
+.loop-pick-cancel-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 /* ==========================================================================
    3. 原版乐谱视窗 (Score Viewport & Amber Focus Box)
    ========================================================================== */
@@ -456,6 +581,70 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .measure-hit-area:hover {
   background: rgba(245, 158, 11, 0.05);
+}
+
+/* 选段模式与区间循环高亮覆盖层 */
+.score-deck.loop-picking-mode .measure-hit-area {
+  cursor: crosshair;
+}
+
+.score-deck.loop-picking-mode .measure-hit-area:hover {
+  background: rgba(16, 185, 129, 0.16);
+  outline: 2px dashed rgba(16, 185, 129, 0.9);
+  outline-offset: -2px;
+}
+
+.measure-hit-area.in-loop-range {
+  background: rgba(16, 185, 129, 0.12);
+  border-top: 2px solid rgba(16, 185, 129, 0.55);
+  border-bottom: 2px solid rgba(16, 185, 129, 0.55);
+}
+
+.measure-hit-area.loop-start {
+  border-left: 3px solid var(--accent-loop);
+}
+
+.measure-hit-area.loop-end {
+  border-right: 3px solid var(--accent-loop);
+}
+
+.measure-hit-area.loop-pick-pending {
+  background: rgba(16, 185, 129, 0.18);
+  border: 2px solid var(--accent-loop);
+}
+
+.measure-hit-area.loop-start::before,
+.measure-hit-area.loop-end::after {
+  position: absolute;
+  top: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-loop);
+  color: #09090b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.measure-hit-area.loop-start::before {
+  content: "起";
+  left: 2px;
+}
+
+.measure-hit-area.loop-end::after {
+  content: "终";
+  right: 2px;
+}
+
+.measure-hit-area.loop-start.loop-end::before {
+  content: "单节循环";
+  left: 2px;
+}
+
+.measure-hit-area.loop-start.loop-end::after {
+  display: none;
 }
 
 /* ==========================================================================

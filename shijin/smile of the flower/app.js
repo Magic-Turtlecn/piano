@@ -230,6 +230,13 @@ class PianoApp {
     this.loopEnabled = false;
     this.loopStartM = 1;
     this.loopEndM = 16;
+    this.loopGapMs = 2000;
+    this.isLoopWaiting = false;
+    this.loopWaitTimer = null;
+    this.hasCustomLoopRange = false;
+    this.loopSelectState = "idle"; // "idle" | "pick_start" | "pick_end"
+    this.pendingLoopStart = null;
+    this.hitAreasByMeasure = new Map();
 
     // 乐谱视窗状态
     this.lastPage = null;
@@ -259,6 +266,7 @@ class PianoApp {
     this.updateMeasureHUD(1);
     this.updateFocusBox(1);
     this.updateActiveKeyVisuals(0.0);
+    this.updateLoopUI();
   }
 
   // 1. iOS / iPad 声音解锁
@@ -443,6 +451,7 @@ class PianoApp {
     const deck = document.getElementById("scoreDeck");
     if (!deck) return;
     deck.innerHTML = "";
+    this.hitAreasByMeasure.clear();
 
     // 琥珀金小节对焦框
     const focusBox = document.createElement("div");
@@ -474,8 +483,10 @@ class PianoApp {
       if (this.measureBoxes) {
         Object.entries(this.measureBoxes).forEach(([mStr, box]) => {
           if (box.page === pageNum) {
+            const mNum = parseInt(mStr, 10);
             const hitArea = document.createElement("div");
             hitArea.className = "measure-hit-area";
+            hitArea.dataset.measure = mStr;
             hitArea.title = `点击直达第 ${mStr} 小节`;
 
             // 百分比自适应布局
@@ -485,9 +496,10 @@ class PianoApp {
             hitArea.style.height = `${(box.h / 1754) * 100}%`;
 
             hitArea.addEventListener("click", () => {
-              this.jumpToMeasure(parseInt(mStr, 10));
+              this.onMeasureClick(mNum);
             });
             clickLayer.appendChild(hitArea);
+            this.hitAreasByMeasure.set(mNum, hitArea);
           }
         });
       }
@@ -586,7 +598,7 @@ class PianoApp {
 
   // 5. 播放引擎核心与跨小节 Overshoot 衔接
   togglePlay() {
-    if (this.isPlaying) {
+    if (this.isPlaying && !this.isLoopWaiting) {
       this.pause();
     } else {
       this.play();
@@ -594,6 +606,7 @@ class PianoApp {
   }
 
   play() {
+    this.clearLoopWait();
     this.synth.ensureContext();
     this.isPlaying = true;
     const playBtn = document.getElementById("playBtn");
@@ -605,6 +618,7 @@ class PianoApp {
 
   pause() {
     this.isPlaying = false;
+    this.clearLoopWait();
     const playBtn = document.getElementById("playBtn");
     if (playBtn) playBtn.textContent = "▶";
 
@@ -660,12 +674,13 @@ class PianoApp {
   advanceMeasure(overshoot = 0.0) {
     let nextIdx = this.currentMeasureIdx + 1;
 
-    // 循环模式处理
+    // 循环模式处理（到达终点小节后间隔 2 秒再回到起点）
     if (this.loopEnabled) {
       const loopEndIdx = this.loopEndM - 1;
       const loopStartIdx = this.loopStartM - 1;
       if (nextIdx > loopEndIdx) {
-        nextIdx = loopStartIdx;
+        this.startLoopWait(loopStartIdx);
+        return;
       }
     }
 
@@ -700,7 +715,7 @@ class PianoApp {
       });
     }
 
-    if (this.isPlaying) {
+    if (this.isPlaying && !this.isLoopWaiting) {
       this.lastFrameTime = performance.now();
       this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
     }
@@ -715,7 +730,7 @@ class PianoApp {
     const curMeasure = this.score.measures[this.currentMeasureIdx];
     if (!curMeasure || !curMeasure.notes) return;
 
-    if (this.isPlaying) {
+    if (this.isPlaying && !this.isLoopWaiting) {
       // 播放中：寻找此时正在发声的音符 (保证最小视觉驻留 0.35 拍)
       curMeasure.notes.forEach(n => {
         if (this.handsMode === "rh_only" && n.hand !== "RH") return;
@@ -761,6 +776,8 @@ class PianoApp {
 
   // 7. 小节直达与跳转
   jumpToMeasure(measureNum) {
+    const wasLoopWaiting = this.isLoopWaiting;
+    this.clearLoopWait();
     const targetIdx = Math.max(0, Math.min(this.score.totalMeasures - 1, measureNum - 1));
     this.currentMeasureIdx = targetIdx;
     this.currentBeat = 0.0;
@@ -769,6 +786,11 @@ class PianoApp {
     this.updateMeasureHUD(targetIdx + 1);
     this.updateFocusBox(targetIdx + 1);
     this.updateActiveKeyVisuals(0.0);
+
+    if (this.isPlaying && wasLoopWaiting) {
+      this.lastFrameTime = performance.now();
+      this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
+    }
   }
 
   updateMeasureHUD(measureNum) {
@@ -790,11 +812,13 @@ class PianoApp {
     const playBtn = document.getElementById("playBtn");
     if (playBtn) playBtn.addEventListener("click", () => this.togglePlay());
 
-    // 空格键快捷播放/暂停
+    // 空格键快捷播放/暂停 & Escape 退出选段
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space" && e.target.tagName !== "INPUT") {
         e.preventDefault();
         this.togglePlay();
+      } else if (e.key === "Escape" && this.loopSelectState !== "idle") {
+        this.cancelLoopPicking();
       }
     });
 
@@ -893,17 +917,220 @@ class PianoApp {
       });
     }
 
-    // 循环切换
+    // 循环切换与点击选段 A-B 循环
     const loopCheck = document.getElementById("loopCheck");
     if (loopCheck) {
       loopCheck.addEventListener("change", (e) => {
         this.loopEnabled = e.target.checked;
-        if (this.loopEnabled) {
+        if (this.loopEnabled && !this.hasCustomLoopRange) {
           this.loopStartM = Math.max(1, this.currentMeasureIdx + 1);
           this.loopEndM = Math.min(this.score.totalMeasures, this.currentMeasureIdx + 8);
         }
+        if (!this.loopEnabled && this.isLoopWaiting) {
+          this.clearLoopWait();
+          if (this.isPlaying) {
+            this.lastFrameTime = performance.now();
+            this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
+          }
+        }
+        this.updateLoopUI();
       });
     }
+
+    const loopPickBtn = document.getElementById("loopPickBtn");
+    if (loopPickBtn) {
+      loopPickBtn.addEventListener("click", () => this.startLoopPicking());
+    }
+
+    const cancelLoopPickBtn = document.getElementById("cancelLoopPickBtn");
+    if (cancelLoopPickBtn) {
+      cancelLoopPickBtn.addEventListener("click", () => this.cancelLoopPicking());
+    }
+
+    const loopRangeBadge = document.getElementById("loopRangeBadge");
+    if (loopRangeBadge) {
+      loopRangeBadge.addEventListener("click", () => {
+        this.jumpToMeasure(this.loopStartM);
+      });
+    }
+  }
+
+  // 点击乐谱小节路由：正常跳转 vs 点选循环起止
+  onMeasureClick(mNum) {
+    if (this.loopSelectState === "pick_start") {
+      this.pendingLoopStart = mNum;
+      this.loopSelectState = "pick_end";
+      this.updateLoopUI();
+      return;
+    }
+
+    if (this.loopSelectState === "pick_end") {
+      const a = this.pendingLoopStart;
+      const b = mNum;
+      this.loopStartM = Math.min(a, b);
+      this.loopEndM = Math.max(a, b);
+      this.hasCustomLoopRange = true;
+      this.pendingLoopStart = null;
+      this.loopSelectState = "idle";
+      this.loopEnabled = true;
+
+      const loopCheck = document.getElementById("loopCheck");
+      if (loopCheck) loopCheck.checked = true;
+
+      const curM = this.currentMeasureIdx + 1;
+      if (!this.isPlaying || curM < this.loopStartM || curM > this.loopEndM) {
+        this.jumpToMeasure(this.loopStartM);
+      }
+
+      this.updateLoopUI();
+      return;
+    }
+
+    this.jumpToMeasure(mNum);
+  }
+
+  startLoopPicking() {
+    if (this.loopSelectState !== "idle") {
+      this.cancelLoopPicking();
+      return;
+    }
+    this.loopSelectState = "pick_start";
+    this.pendingLoopStart = null;
+    this.updateLoopUI();
+  }
+
+  cancelLoopPicking() {
+    this.loopSelectState = "idle";
+    this.pendingLoopStart = null;
+    this.updateLoopUI();
+  }
+
+  clearLoopWait() {
+    if (this.loopWaitTimer) {
+      clearTimeout(this.loopWaitTimer);
+      this.loopWaitTimer = null;
+    }
+    if (this.isLoopWaiting) {
+      this.isLoopWaiting = false;
+      this.updateLoopUI();
+    }
+  }
+
+  startLoopWait(loopStartIdx) {
+    this.clearLoopWait();
+    this.isLoopWaiting = true;
+    this.currentMeasureIdx = loopStartIdx;
+    this.currentBeat = 0.0;
+
+    this.synth.setPedal(false);
+    const mNum = this.currentMeasureIdx + 1;
+    this.updateMeasureHUD(mNum);
+    this.updateFocusBox(mNum);
+    this.updateActiveKeyVisuals(0.0);
+    this.updateLoopUI();
+
+    this.loopWaitTimer = setTimeout(() => {
+      this.loopWaitTimer = null;
+      this.isLoopWaiting = false;
+      this.updateLoopUI();
+      if (!this.isPlaying) return;
+
+      this.synth.setPedal(false);
+      setTimeout(() => {
+        if (this.isPlaying) this.synth.setPedal(true);
+      }, 30);
+
+      this.lastFrameTime = performance.now();
+      this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
+    }, this.loopGapMs);
+  }
+
+  updateLoopUI() {
+    const group = document.getElementById("loopControlGroup");
+    const pickBtn = document.getElementById("loopPickBtn");
+    const rangeBadge = document.getElementById("loopRangeBadge");
+    const hint = document.getElementById("loopPickHint");
+    const hintText = document.getElementById("loopPickHintText");
+    const deck = document.getElementById("scoreDeck");
+
+    if (group) {
+      if (this.loopEnabled) {
+        group.classList.add("loop-active");
+      } else {
+        group.classList.remove("loop-active");
+      }
+      if (this.isLoopWaiting) {
+        group.classList.add("loop-waiting");
+      } else {
+        group.classList.remove("loop-waiting");
+      }
+    }
+
+    if (pickBtn) {
+      if (this.loopSelectState === "pick_start") {
+        pickBtn.textContent = "点选起点…";
+        pickBtn.classList.add("active");
+      } else if (this.loopSelectState === "pick_end") {
+        pickBtn.textContent = "点选终点…";
+        pickBtn.classList.add("active");
+      } else {
+        pickBtn.textContent = "选段";
+        pickBtn.classList.remove("active");
+      }
+    }
+
+    if (rangeBadge) {
+      if (this.loopEnabled || this.hasCustomLoopRange) {
+        rangeBadge.style.display = "inline-block";
+        rangeBadge.textContent = this.loopStartM === this.loopEndM
+          ? `m.${this.loopStartM}`
+          : `m.${this.loopStartM}–${this.loopEndM}`;
+        if (this.loopEnabled) {
+          rangeBadge.classList.remove("disabled");
+        } else {
+          rangeBadge.classList.add("disabled");
+        }
+      } else {
+        rangeBadge.style.display = "none";
+      }
+    }
+
+    if (hint && hintText) {
+      if (this.loopSelectState === "pick_start") {
+        hint.style.display = "flex";
+        hintText.textContent = "请点击乐谱中的【起始小节】";
+      } else if (this.loopSelectState === "pick_end") {
+        hint.style.display = "flex";
+        hintText.textContent = `起点已设为第 ${this.pendingLoopStart} 小节 · 请点击【结束小节】（再点同节可单节循环）`;
+      } else {
+        hint.style.display = "none";
+      }
+    }
+
+    if (deck) {
+      if (this.loopSelectState !== "idle") {
+        deck.classList.add("loop-picking-mode");
+      } else {
+        deck.classList.remove("loop-picking-mode");
+      }
+    }
+
+    this.hitAreasByMeasure.forEach((el, mNum) => {
+      el.classList.remove("in-loop-range", "loop-start", "loop-end", "loop-pick-pending");
+      if (this.loopSelectState === "pick_end" && this.pendingLoopStart === mNum) {
+        el.classList.add("loop-pick-pending", "loop-start");
+      } else if (this.loopEnabled) {
+        if (mNum >= this.loopStartM && mNum <= this.loopEndM) {
+          el.classList.add("in-loop-range");
+        }
+        if (mNum === this.loopStartM) {
+          el.classList.add("loop-start");
+        }
+        if (mNum === this.loopEndM) {
+          el.classList.add("loop-end");
+        }
+      }
+    });
   }
 
   // 9. 乐章跳转下拉菜单
