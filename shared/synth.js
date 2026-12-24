@@ -52,6 +52,7 @@ class PianoSynth {
     this.compressor = null;
     this.pedalDown = false;
     this.volume = 1.0;
+    this.baseGain = 1.10;
     this.isMuted = false;
 
     this.audioBuffers = new Map();
@@ -70,21 +71,21 @@ class PianoSynth {
     this.ctx = new AudioContext();
     const now = this.ctx.currentTime;
 
-    // 针对 -3.5 dBFS 均匀归一化采样留足 6 音齐奏动态余量
+    // 针对默认 100% 音量显著提升响度 (+10.3 dB vs 初始 0.30)，由后端限幅器守住强奏齐奏不破音
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.setValueAtTime(this.isMuted ? 0 : this.volume * 0.30, now);
+    this.masterGain.gain.setValueAtTime(this.isMuted ? 0 : this.volume * this.baseGain, now);
 
-    // 透明母带压限：仅在高潮极强齐奏时轻柔保护，平时不介入不染色
+    // 紧致透明限幅保护：常规中轻奏基本不触发，仅在强奏大齐奏及 150% 增益时压住峰值防削波
     this.compressor = this.ctx.createDynamicsCompressor();
-    this.compressor.threshold.setValueAtTime(-6, now);
-    this.compressor.knee.setValueAtTime(20, now);
-    this.compressor.ratio.setValueAtTime(2.0, now);
-    this.compressor.attack.setValueAtTime(0.018, now);
-    this.compressor.release.setValueAtTime(0.25, now);
+    this.compressor.threshold.setValueAtTime(-3, now);
+    this.compressor.knee.setValueAtTime(6, now);
+    this.compressor.ratio.setValueAtTime(16.0, now);
+    this.compressor.attack.setValueAtTime(0.005, now);
+    this.compressor.release.setValueAtTime(0.20, now);
 
-    // 舒适回放响度补偿
+    // 舒适回放响度补偿（与 baseGain=1.10 配合：常规增益 1.32，强奏峰值安全低于 0 dBFS）
     this.postGain = this.ctx.createGain();
-    this.postGain.gain.setValueAtTime(1.35, now);
+    this.postGain.gain.setValueAtTime(1.20, now);
 
     // 极轻柔丝滑空间混响（避免人造噪声掩盖真钢细节）
     this.reverbNode = this.createConcertHallReverb(1.7, 2.8);
@@ -525,14 +526,14 @@ class PianoSynth {
   setVolume(vol) {
     this.volume = Math.max(0, Math.min(1.5, vol));
     if (this.masterGain && this.ctx && !this.isMuted) {
-      this.masterGain.gain.setTargetAtTime(this.volume * 0.30, this.ctx.currentTime, 0.03);
+      this.masterGain.gain.setTargetAtTime(this.volume * this.baseGain, this.ctx.currentTime, 0.03);
     }
   }
 
   setMute(muted) {
     this.isMuted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume * 0.30, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume * this.baseGain, this.ctx.currentTime, 0.02);
     }
   }
 }

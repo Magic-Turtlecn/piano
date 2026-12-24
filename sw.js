@@ -1,4 +1,4 @@
-const CACHE_VERSION = "piano-lib-v7";
+const CACHE_VERSION = "piano-lib-v9";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
