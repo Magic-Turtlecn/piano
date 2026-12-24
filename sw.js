@@ -1,4 +1,5 @@
-const CACHE_VERSION = "piano-lib-v9";
+const CACHE_VERSION = "piano-lib-v16";
+const STEINWAY_CACHE_VERSION = "piano-steinway-v2";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -10,7 +11,7 @@ const PRECACHE_ASSETS = [
   "./shared/assets/icon-180.png",
   "./shared/assets/icon-192.png",
   "./shared/assets/icon-512.png",
-  "./shared/assets/grand_piano.js"
+  "./shared/assets/steinway/manifest.js"
 ];
 
 self.addEventListener("install", (event) => {
@@ -26,17 +27,27 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key.startsWith("piano-lib-") && key !== CACHE_VERSION)
+          .filter(
+            (key) =>
+              (key.startsWith("piano-lib-") && key !== CACHE_VERSION) ||
+              key.startsWith("piano-salamander-") ||
+              (key.startsWith("piano-steinway-") && key !== STEINWAY_CACHE_VERSION)
+          )
           .map((key) => caches.delete(key))
       )
     ).then(() => self.clients.claim())
   );
 });
 
+function isSteinwaySampleAsset(pathname) {
+  return pathname.includes("/shared/assets/steinway/") && /\.mp3$/i.test(pathname);
+}
+
 function isHeavyStaticAsset(pathname) {
+  if (/\/shared\/assets\/steinway\/manifest\.js$/i.test(pathname)) return false;
   return (
     pathname.includes("/shared/assets/") ||
-    /\/assets\/(page_\d+\.png|cover\.webp|acoustic_grand_piano\.js)$/i.test(pathname) ||
+    /\/assets\/(page_\d+\.png|cover\.webp)$/i.test(pathname) ||
     /\.(png|webp|jpg|jpeg|svg|mp3|ogg|woff2?)$/i.test(pathname)
   );
 }
@@ -47,6 +58,25 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // 施坦威立体声采样单独持久缓存：后续升级 JS/CSS 时无需重复下载音频
+  if (isSteinwaySampleAsset(url.pathname)) {
+    event.respondWith(
+      caches.open(STEINWAY_CACHE_VERSION).then(async (cache) => {
+        const cached =
+          (await cache.match(req)) ||
+          (await cache.match(req, { ignoreSearch: true }));
+        if (cached) return cached;
+
+        const resp = await fetch(req);
+        if (resp && resp.ok) {
+          cache.put(req, resp.clone());
+        }
+        return resp;
+      })
+    );
+    return;
+  }
 
   // 重型静态资源（共享音源、谱图、WebP 封面、图标）使用 Cache-First
   if (isHeavyStaticAsset(url.pathname)) {

@@ -11,7 +11,7 @@
   <link rel="manifest" href="../../manifest.webmanifest">
   <link rel="apple-touch-icon" href="../../shared/assets/icon-180.png">
   <link rel="icon" href="../../shared/assets/icon-192.png" type="image/png">
-  <link rel="stylesheet" href="../../shared/styles.css?v=5">
+  <link rel="stylesheet" href="../../shared/styles.css?v=7">
 </head>
 <body>
   <div id="appRoot">
@@ -20,7 +20,7 @@
         <a class="back-library-btn" href="../../index.html" title="返回曲库">‹ 曲库</a>
         <span class="brand-title" id="songTitle">《花的微笑》</span>
         <span class="brand-pill" id="songComposer">石进</span>
-        <span class="brand-pill brand-pill-gold">真钢音色 · Studio Grand</span>
+        <span class="brand-pill brand-pill-gold" id="toneBadge">施坦威大三角 · 4层立体声</span>
       </div>
 
       <div class="meta-badges">
@@ -46,6 +46,7 @@
           <button data-range="61" title="61键标准范围">61键</button>
           <button data-range="focus" title="聚焦本曲实际音域">曲目聚焦</button>
         </div>
+        <span class="tone-load-badge" id="toneLoadStatus" style="display: none;"></span>
         <div class="slider-control-item" title="主音量增益">
           <span>音量</span>
           <input type="range" id="volSlider" min="0" max="150" step="5" value="100">
@@ -110,10 +111,10 @@
   </div>
 
   <script>window.SONG_CONFIG = { songId: "smile-of-the-flower", loopGapMs: 2000 };</script>
-  <script src="../../shared/assets/grand_piano.js?v=1"></script>
+  <script src="../../shared/assets/steinway/manifest.js?v=2"></script>
   <script src="measureBoxes.js?v=4"></script>
   <script src="scoreData.js?v=4"></script>
-  <script src="../../shared/synth.js?v=8"></script>
-  <script src="../../shared/app.js?v=7"></script>
+  <script src="../../shared/synth.js?v=15"></script>
+  <script src="../../shared/app.js?v=12"></script>
 </body>
 </html>

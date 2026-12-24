@@ -1,68 +1,86 @@
 /**
- * 工作室级声学大三角钢琴采样与物理阻尼引擎 (shared/synth.js)
- * 音源: Studio Acoustic Grand Piano (29 锚点 C1–C8, 44.1kHz, 128kbps mono = 256kbps stereo 等效)
- *       来源: nbrosowsky/tonejs-instruments (CC BY 3.0), 源码已做静音裁切、音量一致化与降噪
- *       全音域相位完全一致 (corr = +1.000), 峰值均匀 (~0.67), 4.5~10s 自然延音
- *       全内联 JS 打包，兼容 file://、本地 HTTP、GitHub Pages 与 PWA 离线
- * 声学链路:
- * 1. 无过度染色：保持录音室原始木质透明感，仅按力度温和调节 4.2kHz~14kHz 明暗
- * 2. 自然指数力度曲线 (0.18 + normVel^1.35 * 0.82) + 轻度 LH/RH 歌唱平衡
- * 3. 轻盈丝滑空间混响 (10% 湿声, 240Hz 低切, 22ms 预延迟, 双阶低通吸收)
- * 4. 原子化 rePedal() 消除 MIDI 0.89ms 瞬时抬踩踏板的定时器竞态
+ * 施坦威音乐会大三角采样与物理阻尼引擎 (shared/synth.js)
+ * 音源: Splendid Grand Piano — Steinway Concert Grand (Public Domain by AKAI / SFZ by kinwie)
+ * - 4 个真实录制力度层 (PP / MP / MF / FF), 226 个原生 44.1kHz 真立体声 LAME VBR -q:a 2 MP3 (29.23 MB)
+ * - 严格对齐 SFZ 区域映射、起音 offset、声像修正、s/m <= 0.72 单声道兼容宽度约束与 G6–C8 无止音器自然延音
+ * - 按曲目优先预加载 + SW 独立持久缓存 (piano-steinway-v2)，缺失力度层自动先用已加载层无缝过渡
+ * 声学链路 (清晰度调校 + 三级透明防破音母带):
+ * - baseGain = 0.78, steinwayGainScale = 0.72
+ * - 清晰度 EQ: -1.0 dB @ 220 Hz (去浑) / +0.8 dB @ 3.4 kHz (击弦颗粒), 高频 0 dB 不抬升底噪
+ * - Stage 1 Leveler (-10 dB / knee 12 / ratio 2.6 / 20ms attack / 180ms release)
+ * - Makeup postGain = 1.85 -> 清透短厅混响 (1.0s, 350 Hz HPF, wet 0.045, 置于 Leveler 之后)
+ * - Stage 2 Peak Limiter (-2.0 dB / knee 3 / ratio 16 / 1ms / 90ms)
+ * - Stage 3 4x 过采样 WaveShaper 安全软顶 (|x| <= 0.84 严格线性零失真, 平滑渐近 0.96)
+ * - 同键复击自掩蔽 (55ms sample-accurate fade) 消除连音/颤音梳状滤波发糊
  */
 
-const PIANO_ANCHORS = [
-  { name: "C1", midi: 24 },
-  { name: "Ds1", midi: 27 },
-  { name: "Fs1", midi: 30 },
-  { name: "A1", midi: 33 },
-  { name: "C2", midi: 36 },
-  { name: "Ds2", midi: 39 },
-  { name: "Fs2", midi: 42 },
-  { name: "A2", midi: 45 },
-  { name: "C3", midi: 48 },
-  { name: "Ds3", midi: 51 },
-  { name: "Fs3", midi: 54 },
-  { name: "A3", midi: 57 },
-  { name: "C4", midi: 60 },
-  { name: "Ds4", midi: 63 },
-  { name: "Fs4", midi: 66 },
-  { name: "A4", midi: 69 },
-  { name: "C5", midi: 72 },
-  { name: "Ds5", midi: 75 },
-  { name: "Fs5", midi: 78 },
-  { name: "A5", midi: 81 },
-  { name: "C6", midi: 84 },
-  { name: "Ds6", midi: 87 },
-  { name: "Fs6", midi: 90 },
-  { name: "A6", midi: 93 },
-  { name: "C7", midi: 96 },
-  { name: "Ds7", midi: 99 },
-  { name: "Fs7", midi: 102 },
-  { name: "A7", midi: 105 },
-  { name: "C8", midi: 108 }
-];
+function detectSteinwayBaseUrl() {
+  try {
+    if (typeof document !== "undefined" && document.currentScript && document.currentScript.src) {
+      return new URL("assets/steinway/", document.currentScript.src).href;
+    }
+  } catch (e) {}
+  return "../../shared/assets/steinway/";
+}
+
+const DEFAULT_STEINWAY_BASE_URL = detectSteinwayBaseUrl();
 
 class PianoSynth {
   constructor() {
     this.ctx = null;
     this.masterGain = null;
+    this.mudCutEq = null;
+    this.presenceEq = null;
     this.postGain = null;
     this.reverbNode = null;
+    this.reverbGainNode = null;
     this.compressor = null;
+    this.peakLimiter = null;
+    this.safetyShaper = null;
     this.pedalDown = false;
     this.volume = 1.0;
-    this.baseGain = 1.10;
+    this.baseGain = 0.78;
     this.isMuted = false;
 
-    this.audioBuffers = new Map();
-    this.loadingPromises = new Map();
-    this.isLoadingSamples = false;
+    this.steinwayGainScale = 0.72;
+    this.baseUrl = DEFAULT_STEINWAY_BASE_URL;
+    this.canUseRemoteAssets =
+      typeof window !== "undefined" &&
+      typeof fetch === "function" &&
+      window.location &&
+      (window.location.protocol === "http:" || window.location.protocol === "https:");
+    this.manifest =
+      (typeof window !== "undefined" && window.STEINWAY_MANIFEST) || null;
+
+    // 施坦威立体声采样缓存
+    this.buffers = new Map();
+    this.rawBuffers = new Map();
+    this.fetchPromises = new Map();
+    this.decodePromises = new Map();
+    this.preloadToken = 0;
+    this.preloadProgressCb = null;
 
     this.activeVoices = [];
     this.pedalTimers = [];
     this.maxVoices = 64;
     this.voiceIdCounter = 1;
+  }
+
+  onPreloadProgress(cb) {
+    this.preloadProgressCb = typeof cb === "function" ? cb : null;
+  }
+
+  emitProgress(loaded, total, blocked = false) {
+    if (this.preloadProgressCb) {
+      try {
+        this.preloadProgressCb({
+          loaded,
+          total,
+          blocked,
+          done: !blocked && (total === 0 || loaded >= total)
+        });
+      } catch (e) {}
+    }
   }
 
   init() {
@@ -71,35 +89,77 @@ class PianoSynth {
     this.ctx = new AudioContext();
     const now = this.ctx.currentTime;
 
-    // 针对默认 100% 音量显著提升响度 (+10.3 dB vs 初始 0.30)，由后端限幅器守住强奏齐奏不破音
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.setValueAtTime(this.isMuted ? 0 : this.volume * this.baseGain, now);
 
-    // 紧致透明限幅保护：常规中轻奏基本不触发，仅在强奏大齐奏及 150% 增益时压住峰值防削波
-    this.compressor = this.ctx.createDynamicsCompressor();
-    this.compressor.threshold.setValueAtTime(-3, now);
-    this.compressor.knee.setValueAtTime(6, now);
-    this.compressor.ratio.setValueAtTime(16.0, now);
-    this.compressor.attack.setValueAtTime(0.005, now);
-    this.compressor.release.setValueAtTime(0.20, now);
+    // 施坦威专属清晰度 EQ：去 220 Hz 浑浊 + 微提 3.4 kHz 击弦清晰度，高频保持 0 dB 不抬底噪
+    if (this.ctx.createBiquadFilter) {
+      this.mudCutEq = this.ctx.createBiquadFilter();
+      this.mudCutEq.type = "peaking";
+      this.mudCutEq.frequency.setValueAtTime(220, now);
+      this.mudCutEq.Q.setValueAtTime(0.9, now);
+      this.mudCutEq.gain.setValueAtTime(-1.0, now);
 
-    // 舒适回放响度补偿（与 baseGain=1.10 配合：常规增益 1.32，强奏峰值安全低于 0 dBFS）
-    this.postGain = this.ctx.createGain();
-    this.postGain.gain.setValueAtTime(1.20, now);
-
-    // 极轻柔丝滑空间混响（避免人造噪声掩盖真钢细节）
-    this.reverbNode = this.createConcertHallReverb(1.7, 2.8);
-
-    this.masterGain.connect(this.compressor);
-    this.compressor.connect(this.postGain);
-    this.postGain.connect(this.ctx.destination);
-
-    if (this.reverbNode) {
-      this.masterGain.connect(this.reverbNode.input);
-      this.reverbNode.output.connect(this.compressor);
+      this.presenceEq = this.ctx.createBiquadFilter();
+      this.presenceEq.type = "peaking";
+      this.presenceEq.frequency.setValueAtTime(3400, now);
+      this.presenceEq.Q.setValueAtTime(0.85, now);
+      this.presenceEq.gain.setValueAtTime(0.8, now);
     }
 
-    this.preloadSoundfontSamples();
+    // Stage 1 — 轻度瞬态友好电平均衡
+    this.compressor = this.ctx.createDynamicsCompressor();
+    this.compressor.threshold.setValueAtTime(-10, now);
+    this.compressor.knee.setValueAtTime(12, now);
+    this.compressor.ratio.setValueAtTime(2.6, now);
+    this.compressor.attack.setValueAtTime(0.020, now);
+    this.compressor.release.setValueAtTime(0.18, now);
+
+    // 补偿增益 (Make-up Gain)
+    this.postGain = this.ctx.createGain();
+    this.postGain.gain.setValueAtTime(1.85, now);
+
+    // Stage 2 — 快速峰值保护限幅器（置于混响与补偿增益之后）
+    this.peakLimiter = this.ctx.createDynamicsCompressor();
+    this.peakLimiter.threshold.setValueAtTime(-2.0, now);
+    this.peakLimiter.knee.setValueAtTime(3, now);
+    this.peakLimiter.ratio.setValueAtTime(16.0, now);
+    this.peakLimiter.attack.setValueAtTime(0.001, now);
+    this.peakLimiter.release.setValueAtTime(0.09, now);
+
+    // Stage 3 — 透明 C1 连续软限幅安全顶：|x|<=0.84 严格线性零失真，渐近上限 0.96 (-0.35 dBFS)
+    this.safetyShaper = this.createSafetySoftLimiter(0.84, 0.96);
+
+    // 轻盈清透短厅混响（置于 Leveler 之后，彻底避免尾音抽吸发糊）
+    this.reverbNode = this.createConcertHallReverb(1.0, 4.5);
+    if (this.reverbNode && this.reverbNode.output && this.reverbNode.output.gain) {
+      this.reverbGainNode = this.reverbNode.output;
+      this.reverbGainNode.gain.setValueAtTime(0.045, now);
+    }
+
+    if (this.mudCutEq && this.presenceEq) {
+      this.masterGain.connect(this.mudCutEq);
+      this.mudCutEq.connect(this.presenceEq);
+      this.presenceEq.connect(this.compressor);
+    } else {
+      this.masterGain.connect(this.compressor);
+    }
+
+    this.compressor.connect(this.postGain);
+    this.postGain.connect(this.peakLimiter);
+    if (this.reverbNode) {
+      this.postGain.connect(this.reverbNode.input);
+      this.reverbNode.output.connect(this.peakLimiter);
+    }
+
+    if (this.safetyShaper) {
+      this.peakLimiter.connect(this.safetyShaper);
+      this.safetyShaper.connect(this.ctx.destination);
+    } else {
+      this.peakLimiter.connect(this.ctx.destination);
+    }
+
+    this.preloadForScore(0);
   }
 
   ensureContext() {
@@ -111,126 +171,269 @@ class PianoSynth {
     }
   }
 
-  findNearestAnchor(midi) {
-    let best = PIANO_ANCHORS[0];
-    let bestDiff = Math.abs(midi - best.midi);
-    for (let i = 1; i < PIANO_ANCHORS.length; i++) {
-      const candidate = PIANO_ANCHORS[i];
-      const diff = Math.abs(midi - candidate.midi);
-      if (diff < bestDiff) {
-        best = candidate;
-        bestDiff = diff;
+  getManifest() {
+    if (!this.manifest && typeof window !== "undefined" && window.STEINWAY_MANIFEST) {
+      this.manifest = window.STEINWAY_MANIFEST;
+    }
+    return this.manifest;
+  }
+
+  normalizeVelocity127(velocity) {
+    const rawVel = velocity > 1.0 ? velocity : velocity * 127;
+    return Math.max(1, Math.min(127, Math.round(rawVel)));
+  }
+
+  findLayer(vel127) {
+    const m = this.getManifest();
+    if (!m || !Array.isArray(m.layers) || m.layers.length === 0) return null;
+    for (let i = 0; i < m.layers.length; i++) {
+      const layer = m.layers[i];
+      if (vel127 >= layer.loVel && vel127 <= layer.hiVel) return layer;
+    }
+    return vel127 < 68 ? m.layers[0] : m.layers[m.layers.length - 1];
+  }
+
+  findRegion(midi, vel127) {
+    const layer = this.findLayer(vel127);
+    if (!layer || !Array.isArray(layer.regions)) return null;
+    const clampedMidi = Math.max(21, Math.min(108, midi));
+    for (let i = 0; i < layer.regions.length; i++) {
+      const r = layer.regions[i];
+      if (clampedMidi >= r.lo && clampedMidi <= r.hi) return r;
+    }
+    let best = layer.regions[0];
+    let bestDiff = Math.abs(clampedMidi - best.root);
+    for (let i = 1; i < layer.regions.length; i++) {
+      const d = Math.abs(clampedMidi - layer.regions[i].root);
+      if (d < bestDiff) {
+        best = layer.regions[i];
+        bestDiff = d;
       }
     }
     return best;
   }
 
-  async preloadSoundfontSamples() {
-    if (this.isLoadingSamples) return;
-    this.isLoadingSamples = true;
-
-    const anchorMidis = new Set();
-    if (window.SCORE_DATA && window.SCORE_DATA.measures) {
-      window.SCORE_DATA.measures.forEach((m) => {
-        if (m.notes) {
-          m.notes.forEach((n) => {
-            if (typeof n.midi === "number") anchorMidis.add(this.findNearestAnchor(n.midi).midi);
-          });
-        }
-      });
+  findLoadedFallback(midi, targetVel127) {
+    const m = this.getManifest();
+    if (!m || !Array.isArray(m.layers)) return null;
+    const clampedMidi = Math.max(21, Math.min(108, midi));
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < m.layers.length; i++) {
+      const layer = m.layers[i];
+      const layerCenter = (layer.loVel + layer.hiVel) * 0.5;
+      const velDist = Math.abs(layerCenter - targetVel127);
+      const r = layer.regions.find((x) => clampedMidi >= x.lo && clampedMidi <= x.hi);
+      if (r && this.buffers.has(r.file) && velDist < bestDist) {
+        bestDist = velDist;
+        best = { region: r, buffer: this.buffers.get(r.file) };
+      }
     }
-
-    const targets = anchorMidis.size > 0
-      ? Array.from(anchorMidis)
-      : [48, 54, 60, 63, 66, 69, 72, 75, 81];
-
-    for (let i = 0; i < targets.length; i += 6) {
-      const chunk = targets.slice(i, i + 6);
-      await Promise.all(chunk.map((am) => this.loadSample(am)));
-    }
-
-    this.isLoadingSamples = false;
+    return best;
   }
 
-  async ensureSamplesReady(midis) {
-    this.ensureContext();
-    if (!Array.isArray(midis) || midis.length === 0) return;
-    const uniqueAnchors = Array.from(new Set(midis.map((m) => this.findNearestAnchor(m).midi)));
-    await Promise.all(uniqueAnchors.map((am) => this.loadSample(am)));
-  }
-
-  async loadSample(midi) {
-    const anchor = this.findNearestAnchor(midi);
-    if (this.audioBuffers.has(anchor.midi)) return this.audioBuffers.get(anchor.midi);
-    if (this.loadingPromises.has(anchor.midi)) return this.loadingPromises.get(anchor.midi);
-
-    const samples = typeof window !== "undefined" && window.GRAND_PIANO_SAMPLES;
-    const dataUri = samples && samples[anchor.name];
-    if (!dataUri) {
-      console.warn(`[PianoSynth] 缺少采样 ${anchor.name}`);
-      return null;
+  async fetchRaw(file) {
+    if (this.buffers.has(file) || this.rawBuffers.has(file)) {
+      return this.rawBuffers.get(file) || null;
     }
+    if (this.fetchPromises.has(file)) return this.fetchPromises.get(file);
 
-    const promise = (async () => {
+    const url = this.baseUrl + file;
+    const p = (async () => {
       try {
-        const base64 = dataUri.indexOf(",") !== -1 ? dataUri.split(",")[1] : dataUri;
-        const binaryStr = window.atob(base64);
-        const len = binaryStr.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryStr.charCodeAt(i);
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const ab = await resp.arrayBuffer();
+        if (!this.buffers.has(file)) {
+          this.rawBuffers.set(file, ab);
         }
-        const buffer = await this.ctx.decodeAudioData(bytes.buffer.slice(0));
-        this.audioBuffers.set(anchor.midi, buffer);
-        return buffer;
+        return ab;
       } catch (e) {
-        console.warn(`[PianoSynth] 解码采样 ${anchor.name} 失败:`, e);
+        console.warn(`[PianoSynth] 加载施坦威采样 ${file} 失败:`, e);
         return null;
       } finally {
-        this.loadingPromises.delete(anchor.midi);
+        this.fetchPromises.delete(file);
       }
     })();
 
-    this.loadingPromises.set(anchor.midi, promise);
-    return promise;
+    this.fetchPromises.set(file, p);
+    return p;
+  }
+
+  async loadFile(file) {
+    if (this.buffers.has(file)) return this.buffers.get(file);
+    if (!this.canUseRemoteAssets) return null;
+    if (!this.ctx) {
+      await this.fetchRaw(file);
+      return null;
+    }
+    if (this.decodePromises.has(file)) return this.decodePromises.get(file);
+
+    const p = (async () => {
+      try {
+        let ab = this.rawBuffers.get(file);
+        if (!ab) ab = await this.fetchRaw(file);
+        if (!ab) return null;
+        const decoded = await this.ctx.decodeAudioData(ab.slice(0));
+        this.buffers.set(file, decoded);
+        this.rawBuffers.delete(file);
+        return decoded;
+      } catch (e) {
+        console.warn(`[PianoSynth] 解码施坦威采样 ${file} 失败:`, e);
+        this.rawBuffers.delete(file);
+        return null;
+      } finally {
+        this.decodePromises.delete(file);
+      }
+    })();
+
+    this.decodePromises.set(file, p);
+    return p;
+  }
+
+  collectScoreFiles(priorityMeasureIdx = 0) {
+    const ordered = [];
+    const seen = new Set();
+    const measures = (typeof window !== "undefined" && window.SCORE_DATA && Array.isArray(window.SCORE_DATA.measures))
+      ? window.SCORE_DATA.measures
+      : [];
+
+    const addMeasure = (m) => {
+      if (!m || !Array.isArray(m.notes)) return;
+      for (let i = 0; i < m.notes.length; i++) {
+        const n = m.notes[i];
+        if (typeof n.midi !== "number") continue;
+        const vel127 = this.normalizeVelocity127(typeof n.velocity === "number" ? n.velocity : 80);
+        const r = this.findRegion(n.midi, vel127);
+        if (r && !seen.has(r.file)) {
+          seen.add(r.file);
+          ordered.push(r.file);
+        }
+      }
+    };
+
+    const start = Math.max(0, Math.min(measures.length, priorityMeasureIdx));
+    const headEnd = Math.min(measures.length, start + 8);
+    for (let i = start; i < headEnd; i++) addMeasure(measures[i]);
+    for (let i = headEnd; i < measures.length; i++) addMeasure(measures[i]);
+    for (let i = 0; i < start; i++) addMeasure(measures[i]);
+
+    if (ordered.length === 0) {
+      for (const midi of [48, 54, 60, 63, 66, 69, 72, 75, 81]) {
+        const r = this.findRegion(midi, 80);
+        if (r && !seen.has(r.file)) {
+          seen.add(r.file);
+          ordered.push(r.file);
+        }
+      }
+    }
+    return ordered;
+  }
+
+  async preloadForScore(priorityMeasureIdx = 0) {
+    if (!this.canUseRemoteAssets) {
+      console.warn("[PianoSynth] 当前为 file:// 直开模式，浏览器禁止读取 MP3 采样。请通过在线网址或本地 HTTP 服务打开。");
+      this.emitProgress(0, 1, true);
+      return;
+    }
+    if (!this.getManifest()) return;
+
+    const myToken = ++this.preloadToken;
+    const files = this.collectScoreFiles(priorityMeasureIdx);
+    const total = files.length;
+    if (total === 0) return;
+
+    const isReady = (f) => (this.ctx ? this.buffers.has(f) : this.buffers.has(f) || this.rawBuffers.has(f));
+    let loaded = files.reduce((acc, f) => acc + (isReady(f) ? 1 : 0), 0);
+    this.emitProgress(loaded, total, false);
+    if (loaded >= total) return;
+
+    const pending = files.filter((f) => !isReady(f));
+    const chunkSize = 6;
+    for (let i = 0; i < pending.length; i += chunkSize) {
+      if (myToken !== this.preloadToken) return;
+      const chunk = pending.slice(i, i + chunkSize);
+      await Promise.all(chunk.map((f) => this.loadFile(f)));
+      if (myToken !== this.preloadToken) return;
+      loaded = files.reduce((acc, f) => acc + (isReady(f) ? 1 : 0), 0);
+      this.emitProgress(loaded, total, false);
+    }
+  }
+
+  async ensureSamplesReady(items) {
+    this.ensureContext();
+    if (!this.canUseRemoteAssets || !Array.isArray(items) || items.length === 0) return;
+
+    const files = new Set();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const midi = typeof item === "number" ? item : item && item.midi;
+      if (typeof midi !== "number") continue;
+      const vel = typeof item === "object" && typeof item.velocity === "number" ? item.velocity : 80;
+      const r = this.findRegion(midi, this.normalizeVelocity127(vel));
+      if (r) files.add(r.file);
+    }
+
+    if (files.size > 0) {
+      const allLoad = Promise.all(Array.from(files).map((f) => this.loadFile(f)));
+      const timeout = new Promise((resolve) => setTimeout(resolve, 4000));
+      await Promise.race([allLoad, timeout]);
+    }
+  }
+
+  createSafetySoftLimiter(knee = 0.84, ceiling = 0.96) {
+    if (!this.ctx || typeof this.ctx.createWaveShaper !== "function") return null;
+    const shaper = this.ctx.createWaveShaper();
+    const size = 4097;
+    const curve = new Float32Array(size);
+    const span = ceiling - knee;
+    for (let i = 0; i < size; i++) {
+      const x = (i / (size - 1)) * 2 - 1;
+      const ax = Math.abs(x);
+      if (ax <= knee) {
+        curve[i] = x;
+      } else {
+        curve[i] = Math.sign(x) * (knee + span * Math.tanh((ax - knee) / span));
+      }
+    }
+    shaper.curve = curve;
+    shaper.oversample = "4x";
+    return shaper;
   }
 
   createConcertHallReverb(duration, decayRate) {
     if (!this.ctx) return null;
     const rate = this.ctx.sampleRate;
     const length = Math.max(1, Math.floor(rate * duration));
-    const preDelaySamples = Math.floor(rate * 0.022);
+    const preDelaySamples = Math.floor(rate * 0.014);
     const impulse = this.ctx.createBuffer(2, length, rate);
     const left = impulse.getChannelData(0);
     const right = impulse.getChannelData(1);
 
-    // 双阶平滑低通滤波，把脉冲尾音磨成丝绒空气感（绝无沙沙声）
-    let l1 = 0, l2 = 0, r1 = 0, r2 = 0;
+    let l1 = 0, r1 = 0;
     for (let i = preDelaySamples; i < length; i++) {
       const t = (i - preDelaySamples) / rate;
-      const env = Math.exp(-t * decayRate) * Math.min(1, t / 0.035);
-      const alpha = Math.max(0.04, 0.24 * Math.exp(-t * 1.9));
+      const env = Math.exp(-t * decayRate) * Math.min(1, t / 0.018);
+      const alpha = Math.max(0.14, 0.45 * Math.exp(-t * 1.4));
       const wL = Math.random() * 2 - 1;
       const wR = Math.random() * 2 - 1;
       l1 += alpha * (wL - l1);
-      l2 += alpha * (l1 - l2);
       r1 += alpha * (wR - r1);
-      r2 += alpha * (r1 - r2);
-      left[i] = l2 * env;
-      right[i] = r2 * env;
+      left[i] = l1 * env;
+      right[i] = r1 * env;
     }
 
     const convolver = this.ctx.createConvolver();
     convolver.buffer = impulse;
 
     const reverbGain = this.ctx.createGain();
-    reverbGain.gain.setValueAtTime(0.10, this.ctx.currentTime);
+    reverbGain.gain.setValueAtTime(0.045, this.ctx.currentTime);
     convolver.connect(reverbGain);
 
     if (this.ctx.createBiquadFilter) {
       const hpf = this.ctx.createBiquadFilter();
       hpf.type = "highpass";
-      hpf.frequency.setValueAtTime(240, this.ctx.currentTime);
+      hpf.frequency.setValueAtTime(350, this.ctx.currentTime);
       hpf.Q.setValueAtTime(0.7, this.ctx.currentTime);
       hpf.connect(convolver);
       return { input: hpf, output: reverbGain };
@@ -239,7 +442,10 @@ class PianoSynth {
     return { input: convolver, output: reverbGain };
   }
 
-  getReleaseFadeTime(midi) {
+  getReleaseFadeTime(midi, regionRelease = null) {
+    if (typeof regionRelease === "number" && regionRelease > 0 && regionRelease < 9.0) {
+      return regionRelease;
+    }
     if (midi < 48) return 0.30;
     if (midi < 72) return 0.24;
     return 0.18;
@@ -252,7 +458,31 @@ class PianoSynth {
     let velScale = 0.18 + Math.pow(normVel, 1.35) * 0.82;
     if (hand === "LH" && midi < 62) velScale *= 0.85;
     else if (hand === "RH") velScale *= 1.05;
-    return { normVel, velScale: Math.min(1.08, velScale) };
+    return { normVel, velScale: Math.min(1.08, velScale), vel127: Math.round(clamped) };
+  }
+
+  /**
+   * 同键复击自掩蔽：在同一音高被重新敲击前 55ms 平滑收掉旧余音，消除连音/颤音梳状滤波浑浊
+   */
+  selfMaskSamePitch(midi, newStartTime) {
+    if (!this.ctx) return;
+    const fadeSec = 0.055;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const old = this.activeVoices[i];
+      if (old.midi !== midi || old.isDamped || old.selfMasked) continue;
+      if (old.startTime >= newStartTime - 0.015) continue;
+      old.selfMasked = true;
+      if (old.releaseTimer) {
+        clearTimeout(old.releaseTimer);
+        old.releaseTimer = null;
+      }
+      try {
+        old.gainNode.gain.setTargetAtTime(0.0001, newStartTime, fadeSec / 3.5);
+        if (old.source && old.source.stop) {
+          old.source.stop(newStartTime + fadeSec + 0.04);
+        }
+      } catch (e) {}
+    }
   }
 
   enforcePolyphonyLimit() {
@@ -272,77 +502,97 @@ class PianoSynth {
     const now = this.ctx.currentTime;
     const startTime = typeof when === "number" && when > now ? when : now;
     const keyHeldUntil = startTime + Math.max(0.06, duration);
-    const { normVel, velScale } = this.computeVelocityGain(velocity, midi, hand);
-    const noteFreq = 440 * Math.pow(2, (midi - 69) / 12);
-
-    const anchor = this.findNearestAnchor(midi);
-    const playbackRate = Math.pow(2, (midi - anchor.midi) / 12);
-
-    const voiceGain = this.ctx.createGain();
-    voiceGain.gain.setValueAtTime(0.0001, startTime);
-
-    // 柔和琴键声像展开 (±0.42)，单声道采样相位完美无抵消
-    const panVal = Math.max(-0.42, Math.min(0.42, (midi - 60) / 48));
-    const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
-    if (panner) {
-      panner.pan.setValueAtTime(panVal, startTime);
-      voiceGain.connect(panner);
-      panner.connect(this.masterGain);
-    } else {
-      voiceGain.connect(this.masterGain);
-    }
-
-    // 温和透明的力度亮度控制（保留原生高清采样木质共鸣与空气感）
-    let voiceFilter = null;
-    if (this.ctx.createBiquadFilter) {
-      voiceFilter = this.ctx.createBiquadFilter();
-      voiceFilter.type = "lowpass";
-      const baseCutoff = 2800 + Math.pow(normVel, 1.15) * 11200;
-      const cutoff = Math.min(18000, Math.max(baseCutoff, noteFreq * 3.0));
-      voiceFilter.frequency.setValueAtTime(cutoff, startTime);
-      voiceFilter.Q.setValueAtTime(0.5, startTime);
-      voiceFilter.connect(voiceGain);
-    }
-
-    const inputNode = voiceFilter || voiceGain;
-    const sampleBuffer = this.audioBuffers.get(anchor.midi);
     const voiceId = this.voiceIdCounter++;
+    const { velScale, vel127 } = this.computeVelocityGain(velocity, midi, hand);
 
-    if (sampleBuffer) {
-      const source = this.ctx.createBufferSource();
-      source.buffer = sampleBuffer;
-      source.playbackRate.setValueAtTime(playbackRate, startTime);
-      source.connect(inputNode);
+    this.selfMaskSamePitch(midi, startTime);
 
-      // 2ms 极短防爆音起音，完整保留真钢敲弦瞬态
-      voiceGain.gain.linearRampToValueAtTime(velScale, startTime + 0.002);
-      source.start(startTime);
+    if (this.canUseRemoteAssets && this.getManifest()) {
+      const exactRegion = this.findRegion(midi, vel127);
+      let activeRegion = exactRegion;
+      let sampleBuffer = exactRegion ? this.buffers.get(exactRegion.file) : null;
 
-      const voice = {
-        id: voiceId,
-        midi,
-        source,
-        filterNode: voiceFilter,
-        gainNode: voiceGain,
-        panner,
-        keyHeldUntil,
-        isSample: true,
-        startTime,
-        isDamped: false,
-        releaseTimer: null
-      };
-      this.activeVoices.push(voice);
-      this.scheduleKeyRelease(voice, keyHeldUntil);
-      return voice;
-    } else {
-      this.loadSample(anchor.midi);
-      return this.playProceduralNote(midi, velScale * 0.25, duration, keyHeldUntil, inputNode, voiceGain, voiceFilter, voiceId, panner, startTime);
+      if (!sampleBuffer) {
+        if (exactRegion) this.loadFile(exactRegion.file);
+        const fb = this.findLoadedFallback(midi, vel127);
+        if (fb) {
+          activeRegion = fb.region;
+          sampleBuffer = fb.buffer;
+        }
+      }
+
+      if (sampleBuffer && activeRegion) {
+        const playbackRate = Math.pow(2, (midi - activeRegion.root) / 12);
+        const voiceGain = this.ctx.createGain();
+        voiceGain.gain.setValueAtTime(0.0001, startTime);
+        voiceGain.connect(this.masterGain);
+
+        // 极轻奏 (vel < 44) 平滑渐进毛毡低通，消除 vel=40 断崖并保护高音区基频（如 E7）
+        let voiceFilter = null;
+        if (vel127 < 44 && this.ctx.createBiquadFilter) {
+          const t = Math.max(0, vel127) / 44;
+          const baseCutoff = 2600 * Math.pow(16000 / 2600, t * t);
+          const noteFreq = 440 * Math.pow(2, (midi - 69) / 12);
+          const cutoff = Math.min(18000, Math.max(baseCutoff, noteFreq * 2.8));
+          if (cutoff < 17500) {
+            voiceFilter = this.ctx.createBiquadFilter();
+            voiceFilter.type = "lowpass";
+            voiceFilter.frequency.setValueAtTime(cutoff, startTime);
+            voiceFilter.Q.setValueAtTime(0.5, startTime);
+            voiceFilter.connect(voiceGain);
+          }
+        }
+
+        const source = this.ctx.createBufferSource();
+        source.buffer = sampleBuffer;
+        source.playbackRate.setValueAtTime(playbackRate, startTime);
+        source.connect(voiceFilter || voiceGain);
+
+        const targetGain = velScale * this.steinwayGainScale;
+        voiceGain.gain.linearRampToValueAtTime(targetGain, startTime + 0.0012);
+        source.start(startTime);
+
+        const undampened = typeof activeRegion.rel === "number" && activeRegion.rel >= 9.0;
+        const voice = {
+          id: voiceId,
+          midi,
+          source,
+          filterNode: voiceFilter,
+          gainNode: voiceGain,
+          keyHeldUntil,
+          startTime,
+          isDamped: false,
+          selfMasked: false,
+          undampened,
+          regionRelease: typeof activeRegion.rel === "number" ? activeRegion.rel : null,
+          releaseTimer: null
+        };
+        source.onended = () => {
+          if (voice.releaseTimer) {
+            clearTimeout(voice.releaseTimer);
+            voice.releaseTimer = null;
+          }
+          voice.isDamped = true;
+          try {
+            source.disconnect();
+            if (voiceFilter) voiceFilter.disconnect();
+            voiceGain.disconnect();
+          } catch (e) {}
+          const idx = this.activeVoices.findIndex((v) => v.id === voice.id);
+          if (idx !== -1) this.activeVoices.splice(idx, 1);
+        };
+        this.activeVoices.push(voice);
+        if (!undampened) {
+          this.scheduleKeyRelease(voice, keyHeldUntil);
+        }
+        return voice;
+      }
     }
+
+    // 极简兜底（采样尚未就绪或 file:// 直开时）
+    return this.playFallbackTone(midi, velScale * 0.25, duration, keyHeldUntil, voiceId, startTime);
   }
 
-  /**
-   * 轻巧提示音 (仅用于可选的循环「预备拍」引导)
-   */
   playClick(isAccent = false, when = null) {
     this.ensureContext();
     if (this.isMuted || this.volume <= 0) return;
@@ -362,7 +612,7 @@ class PianoSynth {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.045);
 
     osc.connect(gain);
-    gain.connect(this.compressor || this.ctx.destination);
+    gain.connect(this.peakLimiter || this.ctx.destination);
     osc.start(startTime);
     osc.stop(startTime + 0.055);
 
@@ -379,18 +629,15 @@ class PianoSynth {
     const checkDelay = Math.max(0, (releaseTime - this.ctx.currentTime) * 1000);
     voice.releaseTimer = setTimeout(() => {
       voice.releaseTimer = null;
-      if (voice.isDamped) return;
+      if (voice.isDamped || voice.selfMasked || voice.undampened) return;
       if (this.pedalDown) {
         voice.waitingForPedal = true;
       } else {
-        this.dampVoice(voice, this.getReleaseFadeTime(voice.midi));
+        this.dampVoice(voice, this.getReleaseFadeTime(voice.midi, voice.regionRelease));
       }
     }, checkDelay);
   }
 
-  /**
-   * 原子化换踏板：一次性止掉已离键的旧音并立即保持踏板踩下，消除 0.89ms 定时器竞态
-   */
   rePedal() {
     this.setPedal(false);
     this.setPedal(true);
@@ -438,7 +685,6 @@ class PianoSynth {
         if (voice.source) voice.source.disconnect();
         if (voice.filterNode) voice.filterNode.disconnect();
         if (voice.gainNode) voice.gainNode.disconnect();
-        if (voice.panner) voice.panner.disconnect();
       } catch (e) {}
     });
     if (toStop.length > 0) {
@@ -454,12 +700,17 @@ class PianoSynth {
       voice.releaseTimer = null;
     }
     voice.isDamped = true;
-    const actualFade = typeof fadeTime === "number" ? fadeTime : this.getReleaseFadeTime(voice.midi);
+    const actualFade = typeof fadeTime === "number" ? fadeTime : this.getReleaseFadeTime(voice.midi, voice.regionRelease);
     const now = this.ctx.currentTime;
     try {
-      voice.gainNode.gain.cancelScheduledValues(now);
-      voice.gainNode.gain.setValueAtTime(Math.max(0.0001, voice.gainNode.gain.value), now);
-      voice.gainNode.gain.exponentialRampToValueAtTime(0.0001, now + actualFade);
+      const g = voice.gainNode.gain;
+      if (typeof g.cancelAndHoldAtTime === "function") {
+        g.cancelAndHoldAtTime(now);
+      } else {
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(Math.max(0.0001, g.value), now);
+      }
+      g.exponentialRampToValueAtTime(0.0001, now + actualFade);
       if (voice.source && voice.source.stop) {
         voice.source.stop(now + actualFade + 0.05);
       }
@@ -468,7 +719,6 @@ class PianoSynth {
           if (voice.source) voice.source.disconnect();
           if (voice.filterNode) voice.filterNode.disconnect();
           if (voice.gainNode) voice.gainNode.disconnect();
-          if (voice.panner) voice.panner.disconnect();
         } catch (e) {}
       }, (actualFade + 0.08) * 1000);
     } catch (e) {}
@@ -485,37 +735,37 @@ class PianoSynth {
     const now = this.ctx.currentTime;
 
     if (!isDown) {
-      const voicesToDamp = this.activeVoices.filter((v) => now >= v.keyHeldUntil);
-      voicesToDamp.forEach((v) => this.dampVoice(v, this.getReleaseFadeTime(v.midi)));
+      const voicesToDamp = this.activeVoices.filter((v) => !v.undampened && !v.selfMasked && now >= v.keyHeldUntil);
+      voicesToDamp.forEach((v) => this.dampVoice(v, this.getReleaseFadeTime(v.midi, v.regionRelease)));
     }
   }
 
-  playProceduralNote(midi, velScale, duration, keyHeldUntil, inputNode, voiceGain, voiceFilter, voiceId, panner, when = null) {
-    const now = this.ctx.currentTime;
-    const startTime = typeof when === "number" && when > now ? when : now;
+  playFallbackTone(midi, velScale, duration, keyHeldUntil, voiceId, startTime) {
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
-
+    const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, startTime);
     voiceGain.gain.linearRampToValueAtTime(0.28 * velScale, startTime + 0.008);
     voiceGain.gain.exponentialRampToValueAtTime(0.06 * velScale, startTime + Math.max(0.18, duration * 0.85));
+    voiceGain.connect(this.masterGain);
 
     const osc = this.ctx.createOscillator();
     osc.type = "sine";
     osc.frequency.setValueAtTime(freq, startTime);
-    osc.connect(inputNode);
+    osc.connect(voiceGain);
     osc.start(startTime);
 
     const voice = {
       id: voiceId,
       midi,
       source: osc,
-      filterNode: voiceFilter,
+      filterNode: null,
       gainNode: voiceGain,
-      panner,
       keyHeldUntil,
-      isSample: false,
       startTime,
       isDamped: false,
+      selfMasked: false,
+      undampened: false,
+      regionRelease: null,
       releaseTimer: null
     };
     this.activeVoices.push(voice);

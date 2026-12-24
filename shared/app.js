@@ -59,6 +59,7 @@ class PianoApp {
     this.schedWaitingForSongEnd = false;
     this.schedLoopTriggerTime = 0;
     this.visualTimeline = [];
+    this.lastDisplayedBpm = null;
     this.countInTimers = [];
     this.rampToastTimer = null;
     this.rampToastText = "";
@@ -307,6 +308,25 @@ class PianoApp {
     this.initSectionDropdown();
     this.initVisibilityGuard();
     this.registerServiceWorker();
+    if (typeof this.synth.onPreloadProgress === "function") {
+      this.synth.onPreloadProgress(({ loaded, total, done, blocked }) => {
+        const badge = document.getElementById("toneLoadStatus");
+        if (!badge) return;
+        if (blocked) {
+          badge.style.display = "inline-block";
+          badge.textContent = "请用网页地址打开";
+        } else if (done || total === 0) {
+          badge.style.display = "none";
+          badge.textContent = "";
+        } else {
+          badge.style.display = "inline-block";
+          badge.textContent = `音色 ${Math.round((loaded / total) * 100)}%`;
+        }
+      });
+    }
+    if (typeof this.synth.preloadForScore === "function") {
+      this.synth.preloadForScore(this.currentMeasureIdx);
+    }
     const initialM = this.currentMeasureIdx + 1;
     this.updateMeasureHUD(initialM);
     this.updateFocusBox(initialM);
@@ -801,18 +821,20 @@ class PianoApp {
   }
 
   collectUpcomingMidis(startMeasureIdx, count = 4) {
-    const midis = [];
-    if (!this.score || !Array.isArray(this.score.measures)) return midis;
+    const items = [];
+    if (!this.score || !Array.isArray(this.score.measures)) return items;
     const endIdx = Math.min(this.score.measures.length, startMeasureIdx + count);
     for (let i = Math.max(0, startMeasureIdx); i < endIdx; i++) {
       const m = this.score.measures[i];
       if (m && Array.isArray(m.notes)) {
         m.notes.forEach((n) => {
-          if (typeof n.midi === "number") midis.push(n.midi);
+          if (typeof n.midi === "number") {
+            items.push({ midi: n.midi, velocity: typeof n.velocity === "number" ? n.velocity : 80 });
+          }
         });
       }
     }
-    return midis;
+    return items;
   }
 
   canUseAudioClock() {
@@ -895,8 +917,8 @@ class PianoApp {
     const ctx = this.synth.ctx;
     const now = ctx.currentTime;
     const curMeasure = this.score.measures[this.currentMeasureIdx];
-    const activeBpm = this.getActiveBpm(curMeasure);
-    const secPerBeat = 60 / activeBpm;
+    const segs = this.getMeasureSegments(curMeasure);
+    const totalDurSec = this.getMeasureDurationSec(segs);
     const mBeats = this.getMeasureBeats(curMeasure);
 
     if (this.currentBeat <= 0.0001) {
@@ -906,7 +928,8 @@ class PianoApp {
     } else {
       this.schedMeasureIdx = this.currentMeasureIdx;
       this.schedCursorBeat = this.lastTriggeredBeat;
-      this.schedMeasureStartTime = now + this.audioStartOffset - this.currentBeat * secPerBeat;
+      this.schedMeasureStartTime =
+        now + this.audioStartOffset - this.beatToMeasureSec(segs, this.currentBeat);
     }
 
     // 同步当前起点的真实踏板状态；无 CC64 数据的曲目起音即踩下延音踏板
@@ -920,9 +943,10 @@ class PianoApp {
       {
         measureIdx: this.schedMeasureIdx,
         startTime: this.schedMeasureStartTime,
-        endTime: this.schedMeasureStartTime + mBeats * secPerBeat,
+        endTime: this.schedMeasureStartTime + totalDurSec,
         beats: mBeats,
-        bpm: activeBpm
+        bpm: segs[0].bpm,
+        segs
       }
     ];
 
@@ -949,25 +973,53 @@ class PianoApp {
       const curMeasure = this.score.measures[this.schedMeasureIdx];
       if (!curMeasure) break;
 
-      const activeBpm = this.getActiveBpm(curMeasure);
-      const secPerBeat = 60 / activeBpm;
+      const segs = this.getMeasureSegments(curMeasure);
+      const totalDurSec = this.getMeasureDurationSec(segs);
       const mBeats = this.getMeasureBeats(curMeasure);
-      const windowEndBeat = (lookahead - this.schedMeasureStartTime) / secPerBeat;
+      const elapsedSec = lookahead - this.schedMeasureStartTime;
+      const windowEndBeat =
+        elapsedSec <= 0
+          ? -1e-6
+          : elapsedSec >= totalDurSec
+            ? mBeats + (elapsedSec - totalDurSec) / segs[segs.length - 1].secPerBeat
+            : this.measureSecToBeat(segs, elapsedSec).beat;
 
       if (windowEndBeat <= this.schedCursorBeat) break;
 
-      const clampedEnd = Math.min(windowEndBeat, mBeats - 1e-6);
+      let clampedEnd = Math.min(windowEndBeat, mBeats - 1e-6);
+      let deferredPedalPair = false;
 
       if (curMeasure.pedals && curMeasure.pedals.length > 0) {
+        // 若瞬时「抬起+踩下」(<35ms) 恰好横跨 lookahead 边界，将本轮推进止于 U 之前，等待下次 tick 原子合并为 rePedal
+        for (let i = 0; i < curMeasure.pedals.length - 1; i++) {
+          const p = curMeasure.pedals[i];
+          const rawNext = curMeasure.pedals[i + 1];
+          if (p.rel_t > this.schedCursorBeat && p.rel_t <= clampedEnd && !p.down && rawNext.down) {
+            const rawGapSec =
+              this.beatToMeasureSec(segs, rawNext.rel_t) - this.beatToMeasureSec(segs, p.rel_t);
+            if (rawGapSec < 0.035 && rawNext.rel_t > clampedEnd) {
+              clampedEnd = Math.max(this.schedCursorBeat, p.rel_t - 1e-5);
+              deferredPedalPair = true;
+              break;
+            }
+          }
+        }
         const due = curMeasure.pedals.filter(
           (p) => p.rel_t > this.schedCursorBeat && p.rel_t <= clampedEnd
         );
         for (let i = 0; i < due.length; i++) {
           const p = due[i];
           const next = due[i + 1];
+          // 跳过同态重复踏板事件，避免多余调用
+          if (next && !!next.down === !!p.down && Math.abs(next.rel_t - p.rel_t) < 0.01) {
+            continue;
+          }
           // 合并间隔 <35ms 的瞬时「抬起+踩下」为原子 rePedal，避免浏览器定时器竞态
-          if (!p.down && next && next.down && (next.rel_t - p.rel_t) * secPerBeat < 0.035) {
-            const pedalTime = this.schedMeasureStartTime + next.rel_t * secPerBeat;
+          const gapSec = next
+            ? this.beatToMeasureSec(segs, next.rel_t) - this.beatToMeasureSec(segs, p.rel_t)
+            : Infinity;
+          if (!p.down && next && next.down && gapSec < 0.035) {
+            const pedalTime = this.schedMeasureStartTime + this.beatToMeasureSec(segs, next.rel_t);
             if (typeof this.synth.schedulePedal === "function") {
               this.synth.schedulePedal("repedal", pedalTime);
             } else if (typeof this.synth.rePedal === "function") {
@@ -979,7 +1031,7 @@ class PianoApp {
             i++;
             continue;
           }
-          const pedalTime = this.schedMeasureStartTime + p.rel_t * secPerBeat;
+          const pedalTime = this.schedMeasureStartTime + this.beatToMeasureSec(segs, p.rel_t);
           if (typeof this.synth.schedulePedal === "function") {
             this.synth.schedulePedal(!!p.down, pedalTime);
           } else {
@@ -994,8 +1046,14 @@ class PianoApp {
           if (this.handsMode === "lh_only" && n.hand !== "LH") return;
 
           if (n.rel_t > this.schedCursorBeat && n.rel_t <= clampedEnd) {
-            const noteTime = this.schedMeasureStartTime + n.rel_t * secPerBeat;
-            const durSec = n.dur * secPerBeat;
+            const startSec = this.beatToMeasureSec(segs, n.rel_t);
+            const noteTime = this.schedMeasureStartTime + startSec;
+            const endBeat = n.rel_t + n.dur;
+            const endSec =
+              endBeat <= mBeats
+                ? this.beatToMeasureSec(segs, endBeat)
+                : totalDurSec + (endBeat - mBeats) * segs[segs.length - 1].secPerBeat;
+            const durSec = Math.max(0.05, endSec - startSec);
             this.synth.playNote(n.midi, n.velocity / 127, durSec, noteTime, n.hand);
           }
         });
@@ -1003,8 +1061,12 @@ class PianoApp {
 
       this.schedCursorBeat = clampedEnd;
 
+      if (deferredPedalPair) {
+        break;
+      }
+
       if (windowEndBeat >= mBeats) {
-        const endTime = this.schedMeasureStartTime + mBeats * secPerBeat;
+        const endTime = this.schedMeasureStartTime + totalDurSec;
 
         if (this.loopEnabled && this.schedMeasureIdx >= this.loopEndM - 1) {
           this.schedWaitingForLoop = true;
@@ -1023,14 +1085,16 @@ class PianoApp {
         this.schedCursorBeat = -1e-6;
 
         const nextM = this.score.measures[this.schedMeasureIdx];
-        const nextBpm = this.getActiveBpm(nextM);
+        const nextSegs = this.getMeasureSegments(nextM);
+        const nextDurSec = this.getMeasureDurationSec(nextSegs);
         const nextBeats = this.getMeasureBeats(nextM);
         this.visualTimeline.push({
           measureIdx: this.schedMeasureIdx,
           startTime: endTime,
-          endTime: endTime + nextBeats * (60 / nextBpm),
+          endTime: endTime + nextDurSec,
           beats: nextBeats,
-          bpm: nextBpm
+          bpm: nextSegs[0].bpm,
+          segs: nextSegs
         });
       } else {
         break;
@@ -1072,12 +1136,21 @@ class PianoApp {
         this.updateFocusBox(this.currentMeasureIdx + 1);
         this.scheduleSaveState();
       }
-      const beat =
-        audioNow < seg.startTime
-          ? 0.0
-          : Math.max(0.0, Math.min(seg.beats, (audioNow - seg.startTime) * (seg.bpm / 60)));
+      let beat = 0.0;
+      let liveBpm = seg.bpm;
+      if (audioNow >= seg.startTime) {
+        const mapped = this.measureSecToBeat(seg.segs, audioNow - seg.startTime);
+        beat = Math.max(0.0, Math.min(seg.beats, mapped.beat));
+        liveBpm = mapped.bpm;
+      }
       this.currentBeat = beat;
       this.lastTriggeredBeat = audioNow < seg.startTime ? -1e-6 : beat;
+      const roundedLiveBpm = Math.round(liveBpm);
+      if (this.lastDisplayedBpm !== roundedLiveBpm) {
+        this.lastDisplayedBpm = roundedLiveBpm;
+        const bpmDisplay = document.getElementById("bpmDisplay");
+        if (bpmDisplay) bpmDisplay.textContent = `♩=${roundedLiveBpm}`;
+      }
       this.updateActiveKeyVisuals(beat);
       this.updateBeatCursor(beat, seg.beats);
     }
@@ -1093,6 +1166,93 @@ class PianoApp {
     return Math.max(20, Math.round(baseBpm * this.tempoScale * 10) / 10);
   }
 
+  getMeasureSegments(curMeasure) {
+    const mBeats = this.getMeasureBeats(curMeasure);
+    const raw = curMeasure && Array.isArray(curMeasure.tempoPoints) ? curMeasure.tempoPoints : null;
+    if (!raw || raw.length === 0) {
+      const bpm = this.getActiveBpm(curMeasure);
+      return [{ startBeat: 0, endBeat: mBeats, bpm, secPerBeat: 60 / bpm }];
+    }
+    const baseBpm =
+      curMeasure && typeof curMeasure.bpm === "number" && curMeasure.bpm > 0
+        ? curMeasure.bpm
+        : this.originalBpm;
+    let sorted = raw
+      .filter((p) => p && typeof p.rel_t === "number" && typeof p.bpm === "number" && p.bpm > 0 && p.rel_t < mBeats)
+      .sort((a, b) => a.rel_t - b.rel_t);
+    if (sorted.length === 0) {
+      const bpm = this.getActiveBpm(curMeasure);
+      return [{ startBeat: 0, endBeat: mBeats, bpm, secPerBeat: 60 / bpm }];
+    }
+    if (sorted[0].rel_t > 1e-6) {
+      sorted = [{ rel_t: 0, bpm: baseBpm }, ...sorted];
+    }
+    const segs = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const sB = Math.max(0, sorted[i].rel_t);
+      const eB = i + 1 < sorted.length ? Math.min(mBeats, sorted[i + 1].rel_t) : mBeats;
+      if (eB - sB <= 1e-6) continue;
+      const bpm = Math.max(20, Math.round(sorted[i].bpm * this.tempoScale * 10) / 10);
+      segs.push({ startBeat: sB, endBeat: eB, bpm, secPerBeat: 60 / bpm });
+    }
+    if (segs.length === 0) {
+      const bpm = this.getActiveBpm(curMeasure);
+      return [{ startBeat: 0, endBeat: mBeats, bpm, secPerBeat: 60 / bpm }];
+    }
+    return segs;
+  }
+
+  getMeasureDurationSec(segs) {
+    let total = 0;
+    for (let i = 0; i < segs.length; i++) {
+      total += (segs[i].endBeat - segs[i].startBeat) * segs[i].secPerBeat;
+    }
+    return total;
+  }
+
+  beatToMeasureSec(segs, beat) {
+    const b = Math.max(0, beat);
+    let acc = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (b <= seg.startBeat) break;
+      const clamped = Math.min(b, seg.endBeat);
+      acc += (clamped - seg.startBeat) * seg.secPerBeat;
+      if (b <= seg.endBeat) return acc;
+    }
+    const last = segs[segs.length - 1];
+    if (b > last.endBeat) {
+      acc += (b - last.endBeat) * last.secPerBeat;
+    }
+    return acc;
+  }
+
+  measureSecToBeat(segs, sec) {
+    if (sec <= 0) return { beat: 0, bpm: segs[0].bpm };
+    let acc = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const segDur = (seg.endBeat - seg.startBeat) * seg.secPerBeat;
+      if (sec <= acc + segDur) {
+        return {
+          beat: seg.startBeat + (sec - acc) / seg.secPerBeat,
+          bpm: seg.bpm
+        };
+      }
+      acc += segDur;
+    }
+    const last = segs[segs.length - 1];
+    return { beat: last.endBeat, bpm: last.bpm };
+  }
+
+  getActiveBpmAtBeat(curMeasure, beat) {
+    const segs = this.getMeasureSegments(curMeasure);
+    for (let i = segs.length - 1; i >= 0; i--) {
+      if (beat >= segs[i].startBeat - 1e-6) return segs[i].bpm;
+    }
+    return segs[0].bpm;
+  }
+
   // rAF 兜底调度（无 Web Audio 时钟时使用）
   runPlaybackLoop() {
     if (!this.isPlaying) return;
@@ -1102,7 +1262,7 @@ class PianoApp {
     this.lastFrameTime = now;
 
     const curMeasure = this.score.measures[this.currentMeasureIdx];
-    const activeBpm = this.getActiveBpm(curMeasure);
+    const activeBpm = this.getActiveBpmAtBeat(curMeasure, this.currentBeat);
     const dBeats = dtSec * (activeBpm / 60);
 
     this.currentBeat += dBeats;
@@ -1319,8 +1479,9 @@ class PianoApp {
     const bpmDisplay = document.getElementById("bpmDisplay");
     if (bpmDisplay && this.score && Array.isArray(this.score.measures)) {
       const curMeasure = this.score.measures[measureNum - 1];
-      const activeBpm = Math.round(this.getActiveBpm(curMeasure));
+      const activeBpm = Math.round(this.getActiveBpmAtBeat(curMeasure, this.currentBeat || 0));
       const pct = Math.round(this.tempoScale * 100);
+      this.lastDisplayedBpm = activeBpm;
       bpmDisplay.textContent = `♩=${activeBpm}`;
       bpmDisplay.title =
         pct === 100

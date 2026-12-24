@@ -14,6 +14,14 @@
 | 《夜的钢琴曲一》 (*The 1st Melody of the Night*) | 石进 | g小调 / B♭大调 | ♩=120 | 52 小节 / 2 页 | [打开研习](https://piano.zczy9669.workers.dev/shijin/The%201st%20Melody%20of%20the%20Night/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/shijin/The%201st%20Melody%20of%20the%20Night/index.html) |
 | 《Avid》 (*86 -不存在的战区- Ending Theme*) | 泽野弘之 / Animenz 改编 | G大调 → A大调 | ♩=140 | 190 小节 / 8 页 | [打开研习](https://piano.zczy9669.workers.dev/animenz/Avid/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/animenz/Avid/index.html) |
 
+## 钢琴音色说明
+
+全站统一使用 **施坦威音乐会大三角** 采样：
+
+- 源自 Public Domain 的 `sfzinstruments/SplendidGrandPiano`（AKAI 施坦威音乐会大三角，SFZ 映射 by kinwie），包含 `PP` / `MP` / `MF` / `FF` **4 个真实力度层**、**226 个原生 44.1 kHz 真立体声 MP3**（LAME VBR `-q:a 2`，总计 `29.23 MB`，按曲目按需加载并由 Service Worker 独立持久缓存 `piano-steinway-v2`）。
+- 声学处理：已做起音 `offset` 对齐、去直流偏移、区域 `pan` 修正、单声道兼容立体声宽度约束（`s/m ≤ 0.72`）、`G6–C8` 无止音器自然延音、清晰度 EQ（`-1.0 dB @ 220 Hz` 去浑 / `+0.8 dB @ 3.4 kHz`）、同键复击自掩蔽（`55ms`）及三级透明防破音母带链路。
+- 注意：请通过上方在线网址或本地 HTTP 服务访问；直接双击打开 `file://` 本地 HTML 会因浏览器限制无法加载 MP3 采样。
+
 ## iPad / 手机全屏使用建议
 
 本项目已配置 PWA（`manifest.webmanifest` 与 `sw.js`），支持独立全屏运行和静态资源缓存：
