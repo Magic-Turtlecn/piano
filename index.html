@@ -17,8 +17,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="钢琴研习曲库">
+  <meta name="theme-color" content="#09090b">
   <title>交互式钢琴研习曲库</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎹</text></svg>">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="shared/assets/icon-180.png">
+  <link rel="icon" href="shared/assets/icon-192.png" type="image/png">
   <style>
     :root {
       --bg-base: #09090b;
@@ -120,28 +123,6 @@
       font-weight: 400;
     }
 
-    .ghost-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 14px;
-      min-height: 40px;
-      border-radius: var(--radius-md);
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-subtle);
-      border-top-color: var(--border-top-highlight);
-      color: var(--text-primary);
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.15s ease;
-      white-space: nowrap;
-    }
-
-    .ghost-btn:hover {
-      background: var(--bg-hover);
-    }
-
     /* 主容器 */
     .container {
       max-width: 1080px;
@@ -210,6 +191,72 @@
       color: var(--text-muted);
       font-size: 14px;
       pointer-events: none;
+    }
+
+    /* 继续上次练习快捷条 */
+    .resume-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-4);
+      flex-wrap: wrap;
+      padding: var(--space-3) var(--space-4);
+      margin-bottom: var(--space-6);
+      background: var(--bg-surface);
+      border-radius: var(--radius-lg);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-top-color: rgba(251, 191, 36, 0.45);
+      box-shadow: var(--shadow-md);
+    }
+
+    .resume-bar.visible {
+      display: flex;
+    }
+
+    .resume-info {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .resume-info strong {
+      color: var(--text-primary);
+      font-weight: 700;
+    }
+
+    .resume-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: var(--radius-md);
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      color: #fbbf24;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background 0.15s ease;
+    }
+
+    .resume-link:hover {
+      background: rgba(245, 158, 11, 0.24);
+    }
+
+    .preview-progress-pill {
+      position: absolute;
+      right: var(--space-4);
+      bottom: var(--space-3);
+      z-index: 2;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: #fbbf24;
+      background: rgba(9, 9, 11, 0.78);
+      backdrop-filter: blur(6px);
+      padding: 3px 9px;
+      border-radius: 9999px;
+      border: 1px solid rgba(245, 158, 11, 0.35);
     }
 
     /* 分组标题 */
@@ -403,95 +450,6 @@
       color: var(--text-secondary);
     }
 
-    /* iPad 指南弹窗 */
-    .modal-backdrop {
-      display: none;
-      position: fixed;
-      inset: 0;
-      z-index: 50;
-      background: rgba(0, 0, 0, 0.72);
-      backdrop-filter: blur(6px);
-      align-items: center;
-      justify-content: center;
-      padding: var(--space-4);
-    }
-
-    .modal-backdrop.open {
-      display: flex;
-    }
-
-    .modal-dialog {
-      width: 100%;
-      max-width: 520px;
-      background: var(--bg-surface);
-      border-radius: var(--radius-lg);
-      border: 1px solid var(--border-subtle);
-      border-top-color: var(--border-top-highlight);
-      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
-      overflow: hidden;
-    }
-
-    .modal-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: var(--space-4) var(--space-6);
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .modal-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: var(--text-primary);
-    }
-
-    .modal-close {
-      width: 34px;
-      height: 34px;
-      border-radius: var(--radius-md);
-      background: var(--bg-subtle);
-      border: none;
-      color: var(--text-secondary);
-      font-size: 16px;
-      cursor: pointer;
-    }
-
-    .modal-close:hover {
-      background: var(--bg-hover);
-      color: var(--text-primary);
-    }
-
-    .modal-body {
-      padding: var(--space-6);
-      font-size: 14px;
-      color: var(--text-secondary);
-    }
-
-    .guide-steps {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-3);
-      margin-bottom: var(--space-4);
-    }
-
-    .guide-steps li {
-      padding: var(--space-3) var(--space-4);
-      background: var(--bg-base);
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .guide-steps strong {
-      color: var(--text-primary);
-    }
-
-    .guide-note {
-      font-size: 12px;
-      color: var(--text-muted);
-      line-height: 1.6;
-    }
-
     @media (max-width: 640px) {
       .container {
         padding: var(--space-6) var(--space-4) var(--space-8);
@@ -521,10 +479,6 @@
           <div class="brand-sub">原版五线谱 · 真钢音色 · iPad 全屏练琴</div>
         </div>
       </div>
-      <button class="ghost-btn" id="openGuideBtn" type="button">
-        <span aria-hidden="true">📱</span>
-        <span>iPad 添加到桌面</span>
-      </button>
     </div>
   </header>
 
@@ -546,6 +500,11 @@
       </div>
     </section>
 
+    <div class="resume-bar" id="resumeBar">
+      <div class="resume-info" id="resumeInfo"></div>
+      <a class="resume-link" id="resumeLink" href="#">继续练习 →</a>
+    </div>
+
     <div class="section-header">
       <span class="section-label">已收录曲目</span>
       <span class="count-badge" id="songCount">0 首</span>
@@ -555,28 +514,11 @@
 
     <div class="empty-state" id="emptyState">
       <div class="empty-state-title">没有找到匹配的曲目</div>
-      <div class="empty-state-desc">试试清空搜索框，或输入“石进”查看当前已收录的全部曲谱。</div>
+      <div class="empty-state-desc">试试清空搜索框，或换个曲名、作曲家关键词搜索。</div>
     </div>
   </main>
 
-  <div class="modal-backdrop" id="guideModal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <div class="modal-title" id="guideTitle">📱 iPad 全屏练琴设置指南</div>
-        <button class="modal-close" id="closeGuideBtn" type="button" aria-label="关闭">✕</button>
-      </div>
-      <div class="modal-body">
-        <ol class="guide-steps">
-          <li><strong>1. 用 Safari 打开本页面：</strong>将本网址加入书签，或直接点击右上角分享按钮。</li>
-          <li><strong>2. 添加到主屏幕：</strong>在分享菜单中选择<strong>「添加到主屏幕」</strong>，即可在 iPad 桌面生成独立图标。</li>
-          <li><strong>3. 离线/全屏练琴：</strong>从桌面图标打开即可全屏无地址栏运行；以后新增曲目时，打开曲库自动同步更新。</li>
-        </ol>
-        <p class="guide-note">提示：如果新曲目刚发布后页面仍显示旧列表，在页面下拉刷新或重新打开一次即可。</p>
-      </div>
-    </div>
-  </div>
-
-  <script src="songs.js?v=1"></script>
+  <script src="songs.js?v=2"></script>
   <script>
     (function () {
       const songs = Array.isArray(window.PIANO_LIBRARY) ? window.PIANO_LIBRARY : [];
@@ -591,6 +533,40 @@
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;");
+      }
+
+      function readSongProgress(songId) {
+        try {
+          const raw = localStorage.getItem(`piano_progress_v1:${songId}`);
+          if (!raw) return null;
+          const data = JSON.parse(raw);
+          return data && typeof data.lastMeasure === "number" ? data : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function renderResumeBar() {
+        const resumeBar = document.getElementById("resumeBar");
+        const resumeInfo = document.getElementById("resumeInfo");
+        const resumeLink = document.getElementById("resumeLink");
+        if (!resumeBar || !resumeInfo || !resumeLink) return;
+        let latest = null;
+        songs.forEach((song) => {
+          const p = readSongProgress(song.id);
+          if (p && (!latest || (p.updatedAt || 0) > (latest.progress.updatedAt || 0))) {
+            latest = { song, progress: p };
+          }
+        });
+        if (!latest) {
+          resumeBar.classList.remove("visible");
+          return;
+        }
+        const pct = latest.progress.tempoScale ? Math.round(latest.progress.tempoScale * 100) : 100;
+        const speedNote = pct !== 100 ? ` · ${pct}% 速` : "";
+        resumeInfo.innerHTML = `上次练习：<strong>${escapeHtml(latest.song.title)}</strong> · 第 ${escapeHtml(latest.progress.lastMeasure)} / ${escapeHtml(latest.song.measures)} 小节${escapeHtml(speedNote)}`;
+        resumeLink.href = latest.song.path;
+        resumeBar.classList.add("visible");
       }
 
       function render(filterText) {
@@ -611,11 +587,17 @@
         }
 
         emptyState.style.display = "none";
-        grid.innerHTML = filtered.map((song) => `
+        grid.innerHTML = filtered.map((song) => {
+          const progress = readSongProgress(song.id);
+          const progressBadge = progress
+            ? `<span class="preview-progress-pill">上次 m.${escapeHtml(progress.lastMeasure)}</span>`
+            : "";
+          return `
           <article class="song-card">
             <div class="card-preview">
-              <img src="${escapeHtml(song.cover)}" alt="${escapeHtml(song.title)} 乐谱预览" loading="lazy">
+              <img src="${escapeHtml(song.coverThumb || song.cover)}" alt="${escapeHtml(song.title)} 乐谱预览" loading="lazy">
               <span class="preview-composer">${escapeHtml(song.composer)}</span>
+              ${progressBadge}
             </div>
             <div class="card-body">
               <div class="card-title-group">
@@ -630,23 +612,26 @@
               </div>
               <a class="primary-link-btn" href="${escapeHtml(song.path)}">
                 <span>▶</span>
-                <span>进入交互研习</span>
+                <span>${progress ? "继续研习" : "进入交互研习"}</span>
               </a>
             </div>
           </article>
-        `).join("");
+        `;
+        }).join("");
       }
 
       searchInput.addEventListener("input", (e) => render(e.target.value));
 
-      const modal = document.getElementById("guideModal");
-      document.getElementById("openGuideBtn").addEventListener("click", () => modal.classList.add("open"));
-      document.getElementById("closeGuideBtn").addEventListener("click", () => modal.classList.remove("open"));
-      modal.addEventListener("click", (e) => {
-        if (e.target === modal) modal.classList.remove("open");
+      renderResumeBar();
+      render("");
+      window.addEventListener("pageshow", () => {
+        renderResumeBar();
+        render(searchInput.value);
       });
 
-      render("");
+      if ("serviceWorker" in navigator && (location.protocol === "https:" || location.protocol === "http:")) {
+        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+      }
     })();
   </script>
 </body>

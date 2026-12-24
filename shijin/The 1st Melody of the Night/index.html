@@ -6,39 +6,33 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="夜的钢琴曲一">
-  <title>《夜的钢琴曲一》- 石进 · 专业交互式钢琴研习所</title>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <meta name="theme-color" content="#09090b">
+  <title>《夜的钢琴曲一》- 石进 · 交互式钢琴研习所</title>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../../shared/assets/icon-180.png">
+  <link rel="icon" href="../../shared/assets/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="../../shared/styles.css?v=5">
 </head>
 <body>
   <div id="appRoot">
-    <!-- 1. 顶部状态栏 (Header Bar) -->
     <header class="header-bar">
       <div class="brand-section">
-        <span class="brand-title">《夜的钢琴曲一》</span>
-        <span class="brand-pill">石进</span>
-        <span class="brand-pill brand-pill-gold">真钢音色 · FluidR3 GM</span>
+        <a class="back-library-btn" href="../../index.html" title="返回曲库">‹ 曲库</a>
+        <span class="brand-title" id="songTitle">《夜的钢琴曲一》</span>
+        <span class="brand-pill" id="songComposer">石进</span>
+        <span class="brand-pill brand-pill-gold">真钢音色 · Studio Grand</span>
       </div>
 
       <div class="meta-badges">
-        <span class="meta-item">调性 <strong>g小调 (♭B, ♭E)</strong></span>
-        <span class="meta-item">节拍 <strong>4/4</strong></span>
-        <span class="meta-item">原速 <strong>♩=120</strong></span>
-      </div>
-
-      <div class="header-actions">
-        <button class="ghost-btn" id="openTheoryModalBtn">
-          <span>📖</span>
-          <span>乐谱符号速查</span>
-        </button>
+        <span class="meta-item">调性 <strong id="metaKey">g小调 (♭B, ♭E)</strong></span>
+        <span class="meta-item">节拍 <strong id="metaTimeSig">4/4</strong></span>
+        <span class="meta-item">原速 <strong id="metaBpm">♩=120</strong></span>
       </div>
     </header>
 
-    <!-- 2. 辅助设定栏 (Secondary Setup Strip: 乐章 · 声部 · 音域 · 音量) -->
     <div class="setup-bar" aria-label="曲谱与键盘设定">
       <div class="setup-group">
         <select class="custom-select" id="sectionSelect" title="乐章跳转"></select>
-
-        <!-- 双手声部胶囊分段控制器 (Segmented Control) -->
         <div class="segmented-control" id="handsSegmentedControl" title="选择播放与高亮声部">
           <button class="active" data-hand="both">双手合奏</button>
           <button data-hand="rh_only" title="仅右手主旋律">仅右手</button>
@@ -47,14 +41,11 @@
       </div>
 
       <div class="setup-group">
-        <!-- 琴键音域范围切换分段控制器 -->
         <div class="segmented-control" id="keyboardRangeControl" title="琴键音域模式">
           <button class="active" data-range="88" title="88键全音域">88键</button>
           <button data-range="61" title="61键标准范围">61键</button>
           <button data-range="focus" title="聚焦本曲实际音域">曲目聚焦</button>
         </div>
-
-        <!-- 音量调节 -->
         <div class="slider-control-item" title="主音量增益">
           <span>音量</span>
           <input type="range" id="volSlider" min="0" max="150" step="5" value="100">
@@ -63,22 +54,17 @@
       </div>
     </div>
 
-    <!-- 3. 原版乐谱视窗 (Score Viewport) -->
     <main class="score-viewport-container" id="scoreViewportContainer">
       <div class="loop-pick-hint" id="loopPickHint" style="display: none;">
         <span class="loop-pick-dot" aria-hidden="true"></span>
         <span class="loop-pick-hint-text" id="loopPickHintText">请点击乐谱中的【起始小节】</span>
         <button class="loop-pick-cancel-btn" id="cancelLoopPickBtn" type="button">取消</button>
       </div>
-      <div class="score-deck" id="scoreDeck">
-        <!-- 由 app.js 动态挂载 page_1.png 与 page_2.png 及琥珀金对焦框 -->
-      </div>
+      <div class="score-deck" id="scoreDeck"></div>
     </main>
 
-    <!-- 4. 核心练琴控制台 (Primary Practice Dock: 循环 · 播放走带 · 速度) -->
     <div class="practice-dock" aria-label="核心练琴控制台">
       <div class="dock-slot dock-slot-left">
-        <!-- 循环模式 (开关 + 点击选段 A-B 循环) -->
         <div class="loop-control-group" id="loopControlGroup">
           <label class="toggle-label" title="开启/关闭小节区间循环">
             <input type="checkbox" id="loopCheck">
@@ -86,15 +72,20 @@
           </label>
           <button class="loop-pick-btn" id="loopPickBtn" type="button" title="点击乐谱中的起始与结束小节来设定循环区间">选段</button>
           <span class="loop-range-badge" id="loopRangeBadge" style="display: none;" title="当前循环小节区间（点击跳至起点）"></span>
+          <select class="loop-mini-select" id="countInSelect" title="循环回卷准备方式">
+            <option value="gap_1s">1秒</option>
+            <option value="gap_2s" selected>2秒</option>
+            <option value="countin">预备拍</option>
+            <option value="none">无缝</option>
+          </select>
+          <button class="loop-ramp-btn" id="loopRampBtn" type="button" aria-pressed="false" title="每完整循环一遍自动提速 5%（最高至原速 100%）">+5%</button>
         </div>
       </div>
 
       <div class="dock-slot dock-slot-center">
-        <!-- 走带控制 (Transport Controls) -->
         <div class="transport-group">
           <button class="icon-btn" id="rewindBtn" title="回到开头 (⏮)">⏮</button>
           <button class="icon-btn" id="prevMeasureBtn" title="上一小节 (◀)">◀</button>
-          <!-- 唯一核心主行动按键 (Primary Action CTA) -->
           <button class="primary-play-btn" id="playBtn" title="播放 / 暂停 (空格键)">▶</button>
           <button class="icon-btn" id="nextMeasureBtn" title="下一小节 (▶)">▶</button>
           <div class="measure-counter-badge">
@@ -104,7 +95,6 @@
       </div>
 
       <div class="dock-slot dock-slot-right">
-        <!-- BPM 节拍速度调节 (滑块 + 原速一键复位) -->
         <div class="slider-control-item tempo-control-item" title="调节播放速度 (BPM)">
           <span>速度</span>
           <input type="range" id="bpmSlider" min="50" max="180" step="2" value="120">
@@ -114,48 +104,16 @@
       </div>
     </div>
 
-    <!-- 5. 88键全音域真钢触感键盘与全量唱名标牌系统 (88-Key Tactile Piano Deck) -->
     <section class="keyboard-section" id="keyboardSection">
-      <div class="keyboard-frame" id="pianoKeysFrame">
-        <!-- 由 app.js 动态挂载 88键真钢物理按键与全量 Do-Re-Mi 标牌 -->
-      </div>
+      <div class="keyboard-frame" id="pianoKeysFrame"></div>
     </section>
   </div>
 
-  <!-- 5. 乐谱符号速查字典弹窗 (Refactoring UI Modal) -->
-  <div class="modal-backdrop" id="theoryModalBackdrop">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <div class="modal-title">
-          <span>📖</span>
-          <span>《夜的钢琴曲一》乐谱符号速查字典</span>
-        </div>
-        <button class="modal-close-btn" id="closeTheoryModalBtn">✕</button>
-      </div>
-
-      <div class="modal-search-bar">
-        <input type="text" class="search-input" id="theorySearchInput" placeholder="输入符号名称、俗名或外号 (如: 两只降号、大波浪、踏板、休止符)...">
-        <div class="category-pills" id="categoryPills">
-          <button class="cat-pill active" data-cat="all">全部符号</button>
-          <button class="cat-pill" data-cat="featured">⭐ 本曲重点 / 新手常问</button>
-          <button class="cat-pill" data-cat="pedal">踏板记号</button>
-          <button class="cat-pill" data-cat="touch">触键与表情</button>
-          <button class="cat-pill" data-cat="rest">休止符</button>
-          <button class="cat-pill" data-cat="clef">谱号</button>
-        </div>
-      </div>
-
-      <div class="modal-body" id="theoryModalBody">
-        <!-- 由 app.js 动态渲染符号词条 -->
-      </div>
-    </div>
-  </div>
-
-  <!-- 核心数据与脚本依赖 (附带版本号防 iPad Safari 缓存) -->
-  <script src="assets/acoustic_grand_piano.js?v=3"></script>
+  <script>window.SONG_CONFIG = { songId: "the-1st-melody-of-the-night", loopGapMs: 2000 };</script>
+  <script src="../../shared/assets/grand_piano.js?v=1"></script>
   <script src="measureBoxes.js?v=3"></script>
   <script src="scoreData.js?v=3"></script>
-  <script src="synth.js?v=3"></script>
-  <script src="app.js?v=4"></script>
+  <script src="../../shared/synth.js?v=6"></script>
+  <script src="../../shared/app.js?v=7"></script>
 </body>
 </html>

@@ -13,6 +13,7 @@ window.PIANO_LIBRARY = [
     pages: 4,
     path: "shijin/smile%20of%20the%20flower/index.html",
     cover: "shijin/smile%20of%20the%20flower/assets/page_1.png",
+    coverThumb: "shijin/smile%20of%20the%20flower/assets/cover.webp",
     description: "原版四页高清五线谱，支持双手分练、琥珀金小节高亮、全琴键唱名与真实三角钢琴音色。"
   },
   {
@@ -27,6 +28,22 @@ window.PIANO_LIBRARY = [
     pages: 2,
     path: "shijin/The%201st%20Melody%20of%20the%20Night/index.html",
     cover: "shijin/The%201st%20Melody%20of%20the%20Night/assets/page_1.png",
-    description: "原版两页高清五线谱，支持变速跟弹、分声部练习、61/88 键视图切换与乐谱符号速查。"
+    coverThumb: "shijin/The%201st%20Melody%20of%20the%20Night/assets/cover.webp",
+    description: "原版两页高清五线谱，支持变速跟弹、分声部练习与 61/88 键视图切换。"
+  },
+  {
+    id: "avid-86-animenz",
+    title: "《Avid》",
+    subtitle: "86 -不存在的战区- Ending Theme",
+    composer: "泽野弘之 / Animenz 改编",
+    key: "G大调 → A大调",
+    timeSignature: "4/4",
+    bpm: 140,
+    measures: 190,
+    pages: 8,
+    path: "animenz/Avid/index.html",
+    cover: "animenz/Avid/assets/page_1.png",
+    coverThumb: "animenz/Avid/assets/cover.webp",
+    description: "Animenz 官方原版 8 页高清五线谱（含反复记号、D.S. al Coda、6/4 变拍与 A 大调转调），支持左右手分练、区间循环与真实三角钢琴音色。"
   }
 ];
