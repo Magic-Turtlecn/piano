@@ -19,6 +19,10 @@ una mattina/
 call of silence/
 shijin/Melody of the Night/
 
+# 本地演奏评价 / 复盘文件（不上传）
+review.html
+reviewData.js
+
 # 系统文件
 .DS_Store
 Thumbs.db
