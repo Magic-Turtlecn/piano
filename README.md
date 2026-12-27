@@ -11,7 +11,8 @@
 | 曲目 | 作曲 / 改编 | 调性 | 原速 | 篇幅 | Cloudflare | GitHub Pages |
 | --- | --- | --- | --- | --- | --- | --- |
 | 《花的微笑》 (*Smile of the Flower*) | 石进 | g小调 (♭B, ♭E) | ♩=97 | 84 小节 / 4 页 | [打开研习](https://piano.zczy9669.workers.dev/shijin/smile%20of%20the%20flower/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/shijin/smile%20of%20the%20flower/index.html) |
-| 《夜的钢琴曲一》 (*The 1st Melody of the Night*) | 石进 | g小调 / B♭大调 | ♩=120 | 52 小节 / 2 页 | [打开研习](https://piano.zczy9669.workers.dev/shijin/The%201st%20Melody%20of%20the%20Night/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/shijin/The%201st%20Melody%20of%20the%20Night/index.html) |
+| 《夜的钢琴曲一》 (*The 1st Melody of the Night*) | 石进 | g小调 / B♭大调 | ♩=120 | 52 小节 / 2 页 | [打开研习](https://piano.zczy9669.workers.dev/shijin/Melody%20of%20the%20Night%201/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/shijin/Melody%20of%20the%20Night%201/index.html) |
+| 《夜的钢琴曲五》 (*Melody of the Night 5*) | 石进 | b小调 (♯F, ♯C) | ♩=50 | 28 小节 / 1 页 | [打开研习](https://piano.zczy9669.workers.dev/shijin/Melody%20of%20the%20Night%205/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/shijin/Melody%20of%20the%20Night%205/index.html) |
 | 《Avid》 (*86 -不存在的战区- Ending Theme*) | 泽野弘之 / Animenz 改编 | G大调 → A大调 | ♩=140 | 190 小节 / 8 页 | [打开研习](https://piano.zczy9669.workers.dev/animenz/Avid/index.html) | [打开研习](https://magic-turtlecn.github.io/piano/animenz/Avid/index.html) |
 
 ## 钢琴音色说明
