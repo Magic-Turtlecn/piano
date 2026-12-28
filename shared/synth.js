@@ -1,11 +1,14 @@
 /**
  * 施坦威音乐会大三角采样与物理阻尼引擎 (shared/synth.js)
  * 音源: Splendid Grand Piano — Steinway Concert Grand (Public Domain by AKAI / SFZ by kinwie)
- * - 4 个真实录制力度层 (PP / MP / MF / FF), 226 个原生 44.1kHz 真立体声 LAME VBR -q:a 2 MP3 (29.23 MB)
+ * - 4 个真实录制力度层 (PP / MP / MF / FF), 226 个原生 44.1kHz 真立体声 LAME CBR 320kbps MP3 (56.32 MB)
  * - 严格对齐 SFZ 区域映射、起音 offset、声像修正、s/m <= 0.72 单声道兼容宽度约束与 G6–C8 无止音器自然延音
- * - 按曲目优先预加载 + SW 独立持久缓存 (piano-steinway-v2)，缺失力度层自动先用已加载层无缝过渡
- * 声学链路 (清晰度调校 + 三级透明防破音母带):
+ * - 按曲目优先预加载 + SW 独立持久缓存 (piano-steinway-v6)，缺失力度层自动先用已加载层无缝过渡
+ * - 跨曲目/移动端 LRU 解码内存预算管理（iPad/iOS 自动限制 ~180 MiB PCM + pagehide 释放，防止 3GB 内存设备 Safari 闪退）
+ * 声学链路 (琴弦/踏板共鸣 + 力度层无缝过渡 + 清晰度调校 + 三级透明防破音母带):
  * - baseGain = 0.78, steinwayGainScale = 0.72
+ * - 力度层平滑衔接: 层边界 ±2.2 dB @ 2.4 kHz 连续 highshelf 过渡（避免跨层突跳，且零双音梳状滤波）
+ * - 踏板/琴弦共鸣总线: 踩踏板时开启 190 Hz–2.8 kHz 交感琴弦谐波共振 IR，并轻微呼吸短厅混响 (0.045 -> 0.068)
  * - 清晰度 EQ: -1.0 dB @ 220 Hz (去浑) / +0.8 dB @ 3.4 kHz (击弦颗粒), 高频 0 dB 不抬升底噪
  * - Stage 1 Leveler (-10 dB / knee 12 / ratio 2.6 / 20ms attack / 180ms release)
  * - Makeup postGain = 1.85 -> 清透短厅混响 (1.0s, 350 Hz HPF, wet 0.045, 置于 Leveler 之后)
@@ -25,6 +28,14 @@ function detectSteinwayBaseUrl() {
 
 const DEFAULT_STEINWAY_BASE_URL = detectSteinwayBaseUrl();
 
+function isIOSLikeDevice() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  // iPadOS 13+ Safari 默认伪装为 MacIntel，需要结合触控点数识别（如 iPad Air 3 / iPadOS 16.1）
+  return navigator.platform === "MacIntel" && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1;
+}
+
 class PianoSynth {
   constructor() {
     this.ctx = null;
@@ -34,6 +45,12 @@ class PianoSynth {
     this.postGain = null;
     this.reverbNode = null;
     this.reverbGainNode = null;
+    this.reverbBaseWet = 0.045;
+    this.reverbPedalWet = 0.068;
+    this.pedalResonanceSend = null;
+    this.pedalResonanceNode = null;
+    this.pedalResonanceGain = null;
+    this.pedalResonanceTarget = 0.13;
     this.compressor = null;
     this.peakLimiter = null;
     this.safetyShaper = null;
@@ -42,6 +59,7 @@ class PianoSynth {
     this.baseGain = 0.78;
     this.isMuted = false;
 
+    this.isIOSDevice = isIOSLikeDevice();
     this.steinwayGainScale = 0.72;
     this.baseUrl = DEFAULT_STEINWAY_BASE_URL;
     this.canUseRemoteAssets =
@@ -52,18 +70,109 @@ class PianoSynth {
     this.manifest =
       (typeof window !== "undefined" && window.STEINWAY_MANIFEST) || null;
 
-    // 施坦威立体声采样缓存
+    // 施坦威立体声采样缓存（LRU 字节预算控制，保护 iPad Air 3 等 3GB 内存设备）
     this.buffers = new Map();
+    this.bufferSizes = new Map();
+    this.bufferBytes = 0;
+    this.maxBufferBytes = (this.isIOSDevice ? 180 : 420) * 1024 * 1024;
     this.rawBuffers = new Map();
     this.fetchPromises = new Map();
     this.decodePromises = new Map();
     this.preloadToken = 0;
     this.preloadProgressCb = null;
+    this._lifecycleBound = false;
+    this._evictedOnHide = false;
 
     this.activeVoices = [];
     this.pedalTimers = [];
-    this.maxVoices = 64;
+    this.maxVoices = this.isIOSDevice ? 48 : 64;
     this.voiceIdCounter = 1;
+
+    this.bindLifecycleHandlers();
+  }
+
+  bindLifecycleHandlers() {
+    if (this._lifecycleBound || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    this._lifecycleBound = true;
+    // iPadOS Safari 返回上一页时会将页面保留在 BFCache，释放非活动缓存可避免多曲目 PCM 叠加触发 Jetsam
+    window.addEventListener("pagehide", () => {
+      this.cancelScheduled();
+      if (this.rawBuffers.size > 0) this.rawBuffers.clear();
+      if (this.isIOSDevice && this.buffers.size > 0) {
+        const evicted = this.releaseUnusedBuffers(0);
+        if (evicted > 0) this._evictedOnHide = true;
+      }
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event && event.persisted && this._evictedOnHide) {
+        this._evictedOnHide = false;
+        this.preloadForScore(0);
+      }
+    });
+  }
+
+  estimateAudioBufferBytes(audioBuffer) {
+    if (!audioBuffer) return 0;
+    return audioBuffer.length * Math.max(1, audioBuffer.numberOfChannels || 2) * 4;
+  }
+
+  touchBuffer(file) {
+    if (!this.buffers.has(file)) return null;
+    const buf = this.buffers.get(file);
+    this.buffers.delete(file);
+    this.buffers.set(file, buf);
+    return buf;
+  }
+
+  setBufferEntry(file, decoded) {
+    if (this.buffers.has(file)) {
+      const prevBytes = this.bufferSizes.get(file) || 0;
+      this.bufferBytes = Math.max(0, this.bufferBytes - prevBytes);
+      this.buffers.delete(file);
+    }
+    const bytes = this.estimateAudioBufferBytes(decoded);
+    this.buffers.set(file, decoded);
+    this.bufferSizes.set(file, bytes);
+    this.bufferBytes += bytes;
+    this.evictBuffersIfNeeded();
+  }
+
+  evictBuffersIfNeeded(targetBytes = this.maxBufferBytes) {
+    if (this.bufferBytes <= targetBytes) return 0;
+    const activeFiles = new Set();
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i];
+      if (v && !v.isDamped && v.sampleFile) activeFiles.add(v.sampleFile);
+    }
+    let evicted = 0;
+    for (const file of Array.from(this.buffers.keys())) {
+      if (this.bufferBytes <= targetBytes) break;
+      if (activeFiles.has(file)) continue;
+      const sz = this.bufferSizes.get(file) || 0;
+      this.buffers.delete(file);
+      this.bufferSizes.delete(file);
+      this.bufferBytes = Math.max(0, this.bufferBytes - sz);
+      evicted++;
+    }
+    return evicted;
+  }
+
+  releaseUnusedBuffers(keepBytes = 0) {
+    return this.evictBuffersIfNeeded(keepBytes);
+  }
+
+  getMemoryStats() {
+    return {
+      isIOSDevice: this.isIOSDevice,
+      cachedFiles: this.buffers.size,
+      rawPending: this.rawBuffers.size,
+      bufferMB: Number((this.bufferBytes / (1024 * 1024)).toFixed(1)),
+      budgetMB: Number((this.maxBufferBytes / (1024 * 1024)).toFixed(1)),
+      activeVoices: this.activeVoices.length,
+      maxVoices: this.maxVoices
+    };
   }
 
   onPreloadProgress(cb) {
@@ -134,7 +243,22 @@ class PianoSynth {
     this.reverbNode = this.createConcertHallReverb(1.0, 4.5);
     if (this.reverbNode && this.reverbNode.output && this.reverbNode.output.gain) {
       this.reverbGainNode = this.reverbNode.output;
-      this.reverbGainNode.gain.setValueAtTime(0.045, now);
+      this.reverbGainNode.gain.setValueAtTime(
+        this.pedalDown ? this.reverbPedalWet : this.reverbBaseWet,
+        now
+      );
+    }
+
+    // 踏板/琴弦交感共鸣总线（踩踏板打开全部止音器后激发温暖琴弦泛音群，直入 peakLimiter 防抽吸）
+    this.pedalResonanceSend = this.ctx.createGain();
+    this.pedalResonanceSend.gain.setValueAtTime(this.pedalDown ? 1.0 : 0.0001, now);
+    this.pedalResonanceNode = this.createSympatheticResonator(this.isIOSDevice ? 1.6 : 2.0);
+    if (this.pedalResonanceNode && this.pedalResonanceNode.output && this.pedalResonanceNode.output.gain) {
+      this.pedalResonanceGain = this.pedalResonanceNode.output;
+      this.pedalResonanceGain.gain.setValueAtTime(
+        this.pedalDown ? this.pedalResonanceTarget : 0.0001,
+        now
+      );
     }
 
     if (this.mudCutEq && this.presenceEq) {
@@ -150,6 +274,10 @@ class PianoSynth {
     if (this.reverbNode) {
       this.postGain.connect(this.reverbNode.input);
       this.reverbNode.output.connect(this.peakLimiter);
+    }
+    if (this.pedalResonanceNode) {
+      this.pedalResonanceSend.connect(this.pedalResonanceNode.input);
+      this.pedalResonanceNode.output.connect(this.peakLimiter);
     }
 
     if (this.safetyShaper) {
@@ -183,14 +311,21 @@ class PianoSynth {
     return Math.max(1, Math.min(127, Math.round(rawVel)));
   }
 
-  findLayer(vel127) {
+  findLayerWithIndex(vel127) {
     const m = this.getManifest();
-    if (!m || !Array.isArray(m.layers) || m.layers.length === 0) return null;
+    if (!m || !Array.isArray(m.layers) || m.layers.length === 0) return { layer: null, index: -1, total: 0 };
     for (let i = 0; i < m.layers.length; i++) {
       const layer = m.layers[i];
-      if (vel127 >= layer.loVel && vel127 <= layer.hiVel) return layer;
+      if (vel127 >= layer.loVel && vel127 <= layer.hiVel) {
+        return { layer, index: i, total: m.layers.length };
+      }
     }
-    return vel127 < 68 ? m.layers[0] : m.layers[m.layers.length - 1];
+    const idx = vel127 < 45 ? 0 : m.layers.length - 1;
+    return { layer: m.layers[idx], index: idx, total: m.layers.length };
+  }
+
+  findLayer(vel127) {
+    return this.findLayerWithIndex(vel127).layer;
   }
 
   findRegion(midi, vel127) {
@@ -226,7 +361,7 @@ class PianoSynth {
       const r = layer.regions.find((x) => clampedMidi >= x.lo && clampedMidi <= x.hi);
       if (r && this.buffers.has(r.file) && velDist < bestDist) {
         bestDist = velDist;
-        best = { region: r, buffer: this.buffers.get(r.file) };
+        best = { region: r, buffer: this.touchBuffer(r.file) };
       }
     }
     return best;
@@ -275,7 +410,7 @@ class PianoSynth {
         if (!ab) ab = await this.fetchRaw(file);
         if (!ab) return null;
         const decoded = await this.ctx.decodeAudioData(ab.slice(0));
-        this.buffers.set(file, decoded);
+        this.setBufferEntry(file, decoded);
         this.rawBuffers.delete(file);
         return decoded;
       } catch (e) {
@@ -350,8 +485,14 @@ class PianoSynth {
 
     const pending = files.filter((f) => !isReady(f));
     const chunkSize = 6;
+    const preloadCapBytes = this.maxBufferBytes * 0.9;
     for (let i = 0; i < pending.length; i += chunkSize) {
       if (myToken !== this.preloadToken) return;
+      // 达到移动端内存预算上限时提前停止全曲预解码，避免把前 8 小节的采样挤出 LRU
+      if (this.ctx && this.bufferBytes >= preloadCapBytes) {
+        this.emitProgress(total, total, false);
+        return;
+      }
       const chunk = pending.slice(i, i + chunkSize);
       await Promise.all(chunk.map((f) => this.loadFile(f)));
       if (myToken !== this.preloadToken) return;
@@ -442,6 +583,122 @@ class PianoSynth {
     return { input: convolver, output: reverbGain };
   }
 
+  /**
+   * 踏板开启时的琴弦/音板交感共鸣器：
+   * 用温和衰减的泛音簇 + 柔化低通漫反射模拟全键盘止音器抬起后的琴弦共振，
+   * 避开纯白噪的浑浊感，且无需额外加载音频或 88 个滤波器，兼顾 iPad Air 3 性能。
+   */
+  createSympatheticResonator(duration = 1.8) {
+    if (!this.ctx) return null;
+    const rate = this.ctx.sampleRate;
+    const length = Math.max(1, Math.floor(rate * duration));
+    const impulse = this.ctx.createBuffer(2, length, rate);
+    const left = impulse.getChannelData(0);
+    const right = impulse.getChannelData(1);
+
+    // 稀疏泛音共振簇（围绕钢琴常用八度/五度/三度倍频，赋予真实琴弦共鸣“微光”）
+    const partials = [
+      { f: 220.0, a: 0.16, d: 1.6 },
+      { f: 329.6, a: 0.14, d: 1.9 },
+      { f: 440.0, a: 0.16, d: 2.1 },
+      { f: 523.3, a: 0.13, d: 2.2 },
+      { f: 659.3, a: 0.12, d: 2.5 },
+      { f: 784.0, a: 0.10, d: 2.8 },
+      { f: 987.8, a: 0.08, d: 3.2 },
+      { f: 1174.7, a: 0.07, d: 3.5 },
+      { f: 1568.0, a: 0.05, d: 4.1 }
+    ];
+    const phaseL = partials.map((_, i) => (i * 1.73) % (Math.PI * 2));
+    const phaseR = partials.map((_, i) => (i * 2.41 + 1.1) % (Math.PI * 2));
+
+    let l1 = 0, r1 = 0;
+    let peak = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / rate;
+      const bloom = Math.min(1, t / 0.016);
+      const tailEnv = Math.exp(-t * 2.5) * bloom;
+      let sL = 0;
+      let sR = 0;
+      for (let p = 0; p < partials.length; p++) {
+        const pt = partials[p];
+        const w = 2 * Math.PI * pt.f * t;
+        const pe = pt.a * Math.exp(-t * pt.d) * bloom;
+        sL += Math.sin(w + phaseL[p]) * pe;
+        sR += Math.sin(w * 1.0012 + phaseR[p]) * pe;
+      }
+      const alpha = Math.max(0.08, 0.28 * Math.exp(-t * 1.1));
+      l1 += alpha * ((Math.random() * 2 - 1) - l1);
+      r1 += alpha * ((Math.random() * 2 - 1) - r1);
+      const outL = sL * 0.42 + l1 * tailEnv * 0.58;
+      const outR = sR * 0.42 + r1 * tailEnv * 0.58;
+      left[i] = outL;
+      right[i] = outR;
+      const m = Math.max(Math.abs(outL), Math.abs(outR));
+      if (m > peak) peak = m;
+    }
+
+    // 归一化避免响度漂移，再以适度增益进入限幅前总线
+    const norm = peak > 1e-6 ? 0.35 / peak : 1;
+    for (let i = 0; i < length; i++) {
+      left[i] *= norm;
+      right[i] *= norm;
+    }
+
+    const convolver = this.ctx.createConvolver();
+    convolver.buffer = impulse;
+
+    const resGain = this.ctx.createGain();
+    resGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+    convolver.connect(resGain);
+
+    if (this.ctx.createBiquadFilter) {
+      const hpf = this.ctx.createBiquadFilter();
+      hpf.type = "highpass";
+      hpf.frequency.setValueAtTime(190, this.ctx.currentTime);
+      hpf.Q.setValueAtTime(0.7, this.ctx.currentTime);
+
+      const lpf = this.ctx.createBiquadFilter();
+      lpf.type = "lowpass";
+      lpf.frequency.setValueAtTime(2800, this.ctx.currentTime);
+      lpf.Q.setValueAtTime(0.65, this.ctx.currentTime);
+
+      hpf.connect(lpf);
+      lpf.connect(convolver);
+      return { input: hpf, output: resGain };
+    }
+
+    return { input: convolver, output: resGain };
+  }
+
+  /**
+   * 计算力度层边缘连续亮度桥接增益（dB @ 2.4 kHz highshelf）：
+   * 真实录制的多层钢琴采样相位不对齐，直接并行交叉淡入淡出会产生双起音和梳状滤波；
+   * 改用温和连续的高频架式 EQ 过渡，在 44/45、63/64、96/97 边界消除突兀明暗跳跃。
+   */
+  computeLayerBridgeShelfDb(vel127) {
+    const { layer, index, total } = this.findLayerWithIndex(vel127);
+    if (!layer || total <= 1) return 0;
+    const span = Math.max(1, layer.hiVel - layer.loVel);
+    const pos = Math.max(0, Math.min(1, (vel127 - layer.loVel) / span));
+    let db = 0;
+    // 上边界渐亮（向更响的下一层靠拢）
+    if (index < total - 1 && pos > 0.68) {
+      const t = (pos - 0.68) / 0.32;
+      db += t * 2.2;
+    }
+    // 下边界略柔（与更轻的上一层平滑衔接）
+    if (index > 0 && pos < 0.32) {
+      const t = (0.32 - pos) / 0.32;
+      db -= t * 2.2;
+    }
+    // 极轻奏（vel < 36）略收高频毛刺，保留高音基频不发闷
+    if (index === 0 && vel127 < 36) {
+      const soft = (36 - vel127) / 26;
+      db -= Math.min(1, soft) * 2.6;
+    }
+    return db;
+  }
+
   getReleaseFadeTime(midi, regionRelease = null) {
     if (typeof regionRelease === "number" && regionRelease > 0 && regionRelease < 9.0) {
       return regionRelease;
@@ -510,7 +767,7 @@ class PianoSynth {
     if (this.canUseRemoteAssets && this.getManifest()) {
       const exactRegion = this.findRegion(midi, vel127);
       let activeRegion = exactRegion;
-      let sampleBuffer = exactRegion ? this.buffers.get(exactRegion.file) : null;
+      let sampleBuffer = exactRegion ? this.touchBuffer(exactRegion.file) : null;
 
       if (!sampleBuffer) {
         if (exactRegion) this.loadFile(exactRegion.file);
@@ -526,21 +783,19 @@ class PianoSynth {
         const voiceGain = this.ctx.createGain();
         voiceGain.gain.setValueAtTime(0.0001, startTime);
         voiceGain.connect(this.masterGain);
+        if (this.pedalResonanceSend) {
+          voiceGain.connect(this.pedalResonanceSend);
+        }
 
-        // 极轻奏 (vel < 44) 平滑渐进毛毡低通，消除 vel=40 断崖并保护高音区基频（如 E7）
+        // 力度层边缘连续高频架式过渡（消除跨层明暗跳跃，零额外内存/零相位抵消）
         let voiceFilter = null;
-        if (vel127 < 44 && this.ctx.createBiquadFilter) {
-          const t = Math.max(0, vel127) / 44;
-          const baseCutoff = 2600 * Math.pow(16000 / 2600, t * t);
-          const noteFreq = 440 * Math.pow(2, (midi - 69) / 12);
-          const cutoff = Math.min(18000, Math.max(baseCutoff, noteFreq * 2.8));
-          if (cutoff < 17500) {
-            voiceFilter = this.ctx.createBiquadFilter();
-            voiceFilter.type = "lowpass";
-            voiceFilter.frequency.setValueAtTime(cutoff, startTime);
-            voiceFilter.Q.setValueAtTime(0.5, startTime);
-            voiceFilter.connect(voiceGain);
-          }
+        const shelfDb = this.computeLayerBridgeShelfDb(vel127);
+        if (Math.abs(shelfDb) >= 0.25 && this.ctx.createBiquadFilter) {
+          voiceFilter = this.ctx.createBiquadFilter();
+          voiceFilter.type = "highshelf";
+          voiceFilter.frequency.setValueAtTime(2400, startTime);
+          voiceFilter.gain.setValueAtTime(shelfDb, startTime);
+          voiceFilter.connect(voiceGain);
         }
 
         const source = this.ctx.createBufferSource();
@@ -556,6 +811,7 @@ class PianoSynth {
         const voice = {
           id: voiceId,
           midi,
+          sampleFile: activeRegion.file,
           source,
           filterNode: voiceFilter,
           gainNode: voiceGain,
@@ -730,11 +986,34 @@ class PianoSynth {
   }
 
   setPedal(isDown) {
-    this.pedalDown = isDown;
+    this.pedalDown = !!isDown;
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    if (!isDown) {
+    // 踏板联动：踩下开启全键盘琴弦共鸣总线并轻提短厅空气感；抬起平滑落回止音器
+    if (this.pedalResonanceSend) {
+      this.pedalResonanceSend.gain.setTargetAtTime(
+        this.pedalDown ? 1.0 : 0.0001,
+        now,
+        this.pedalDown ? 0.035 : 0.055
+      );
+    }
+    if (this.pedalResonanceGain) {
+      this.pedalResonanceGain.gain.setTargetAtTime(
+        this.pedalDown ? this.pedalResonanceTarget : 0.0001,
+        now,
+        this.pedalDown ? 0.045 : 0.095
+      );
+    }
+    if (this.reverbGainNode) {
+      this.reverbGainNode.gain.setTargetAtTime(
+        this.pedalDown ? this.reverbPedalWet : this.reverbBaseWet,
+        now,
+        this.pedalDown ? 0.075 : 0.12
+      );
+    }
+
+    if (!this.pedalDown) {
       const voicesToDamp = this.activeVoices.filter((v) => !v.undampened && !v.selfMasked && now >= v.keyHeldUntil);
       voicesToDamp.forEach((v) => this.dampVoice(v, this.getReleaseFadeTime(v.midi, v.regionRelease)));
     }

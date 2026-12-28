@@ -1,5 +1,5 @@
-const CACHE_VERSION = "piano-lib-v16";
-const STEINWAY_CACHE_VERSION = "piano-steinway-v2";
+const CACHE_VERSION = "piano-lib-v21";
+const STEINWAY_CACHE_VERSION = "piano-steinway-v6";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -40,7 +40,7 @@ self.addEventListener("activate", (event) => {
 });
 
 function isSteinwaySampleAsset(pathname) {
-  return pathname.includes("/shared/assets/steinway/") && /\.mp3$/i.test(pathname);
+  return pathname.includes("/shared/assets/steinway/") && /\.(mp3|flac)$/i.test(pathname);
 }
 
 function isHeavyStaticAsset(pathname) {
@@ -48,7 +48,7 @@ function isHeavyStaticAsset(pathname) {
   return (
     pathname.includes("/shared/assets/") ||
     /\/assets\/(page_\d+\.png|cover\.webp)$/i.test(pathname) ||
-    /\.(png|webp|jpg|jpeg|svg|mp3|ogg|woff2?)$/i.test(pathname)
+    /\.(png|webp|jpg|jpeg|svg|mp3|flac|ogg|woff2?)$/i.test(pathname)
   );
 }
 
