@@ -60,5 +60,20 @@ window.PIANO_LIBRARY = [
     "cover": "shijin/Melody%20of%20the%20Night%205/assets/page_1.png",
     "description": "原版单页高清五线谱（含弱起小节、精细半小节换踏板与尾声渐慢），支持双手分练、琥珀金小节高亮、全琴键唱名与真实三角钢琴音色。",
     "coverThumb": "shijin/Melody%20of%20the%20Night%205/assets/cover.webp"
+  },
+  {
+    "id": "melody-of-the-night-2",
+    "title": "《夜的钢琴曲二》",
+    "subtitle": "Melody of the Night 2",
+    "composer": "石进",
+    "key": "d小调 (♭B)",
+    "timeSignature": "3/4",
+    "bpm": 96,
+    "measures": 61,
+    "pages": 3,
+    "path": "shijin/Melody%20of%20the%20Night%202/index.html",
+    "cover": "shijin/Melody%20of%20the%20Night%202/assets/page_1.png",
+    "description": "原版三页高清五线谱（含弱起引子、细腻换踏板与尾声渐慢），支持双手分练、琥珀金小节高亮、全琴键唱名与施坦威三角钢琴音色。",
+    "coverThumb": "shijin/Melody%20of%20the%20Night%202/assets/cover.webp"
   }
 ];

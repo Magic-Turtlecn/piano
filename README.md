@@ -8,6 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 《花的微笑》 (*Smile of the Flower*) | 石进 | g小调 (♭B, ♭E) | ♩=97 | 84 小节 / 4 页 | [打开研习](shijin/smile%20of%20the%20flower/index.html) |
 | 《夜的钢琴曲一》 (*The 1st Melody of the Night*) | 石进 | g小调 / B♭大调 | ♩=120 | 52 小节 / 2 页 | [打开研习](shijin/Melody%20of%20the%20Night%201/index.html) |
+| 《夜的钢琴曲二》 (*Melody of the Night 2*) | 石进 | d小调 (♭B) | ♩=96 | 61 小节 / 3 页 | [打开研习](shijin/Melody%20of%20the%20Night%202/index.html) |
 | 《夜的钢琴曲五》 (*Melody of the Night 5*) | 石进 | b小调 (♯F, ♯C) | ♩=50 | 28 小节 / 1 页 | [打开研习](shijin/Melody%20of%20the%20Night%205/index.html) |
 | 《Avid》 (*86 -不存在的战区- Ending Theme*) | 泽野弘之 / Animenz 改编 | G大调 → A大调 | ♩=140 | 190 小节 / 8 页 | [打开研习](animenz/Avid/index.html) |
 
