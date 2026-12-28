@@ -26,3 +26,6 @@ reviewData.js
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 嵌套的独立仓库（Cloud Run 部署版）
+piano-study-cloud/
