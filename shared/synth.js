@@ -78,6 +78,12 @@ class PianoSynth {
     this.rawBuffers = new Map();
     this.fetchPromises = new Map();
     this.decodePromises = new Map();
+    this.protectedFiles = new Set();
+    this.isPreloadCapped = false;
+    this.prefetchQueue = [];
+    this.prefetchInFlight = new Set();
+    this.prefetchMaxConcurrent = 4;
+    this.prefetchActiveCount = 0;
     this.preloadToken = 0;
     this.preloadProgressCb = null;
     this._lifecycleBound = false;
@@ -85,6 +91,7 @@ class PianoSynth {
 
     this.activeVoices = [];
     this.pedalTimers = [];
+    this.pedalTimeline = [];
     this.maxVoices = this.isIOSDevice ? 48 : 64;
     this.voiceIdCounter = 1;
 
@@ -99,6 +106,8 @@ class PianoSynth {
     // iPadOS Safari 返回上一页时会将页面保留在 BFCache，释放非活动缓存可避免多曲目 PCM 叠加触发 Jetsam
     window.addEventListener("pagehide", () => {
       this.cancelScheduled();
+      this.prefetchQueue = [];
+      this.protectedFiles.clear();
       if (this.rawBuffers.size > 0) this.rawBuffers.clear();
       if (this.isIOSDevice && this.buffers.size > 0) {
         const evicted = this.releaseUnusedBuffers(0);
@@ -146,15 +155,29 @@ class PianoSynth {
       const v = this.activeVoices[i];
       if (v && !v.isDamped && v.sampleFile) activeFiles.add(v.sampleFile);
     }
+    const useProtected = targetBytes > 0 && this.protectedFiles.size > 0;
     let evicted = 0;
     for (const file of Array.from(this.buffers.keys())) {
       if (this.bufferBytes <= targetBytes) break;
       if (activeFiles.has(file)) continue;
+      if (useProtected && this.protectedFiles.has(file)) continue;
       const sz = this.bufferSizes.get(file) || 0;
       this.buffers.delete(file);
       this.bufferSizes.delete(file);
       this.bufferBytes = Math.max(0, this.bufferBytes - sz);
       evicted++;
+    }
+    // 极端情况下受保护窗口本身超出预算，再回退到仅保护发声中音符
+    if (useProtected && this.bufferBytes > targetBytes) {
+      for (const file of Array.from(this.buffers.keys())) {
+        if (this.bufferBytes <= targetBytes) break;
+        if (activeFiles.has(file)) continue;
+        const sz = this.bufferSizes.get(file) || 0;
+        this.buffers.delete(file);
+        this.bufferSizes.delete(file);
+        this.bufferBytes = Math.max(0, this.bufferBytes - sz);
+        evicted++;
+      }
     }
     return evicted;
   }
@@ -179,14 +202,15 @@ class PianoSynth {
     this.preloadProgressCb = typeof cb === "function" ? cb : null;
   }
 
-  emitProgress(loaded, total, blocked = false) {
+  emitProgress(loaded, total, blocked = false, capped = false) {
     if (this.preloadProgressCb) {
       try {
         this.preloadProgressCb({
           loaded,
           total,
           blocked,
-          done: !blocked && (total === 0 || loaded >= total)
+          capped,
+          done: !blocked && !capped && (total === 0 || loaded >= total)
         });
       } catch (e) {}
     }
@@ -352,6 +376,8 @@ class PianoSynth {
     const m = this.getManifest();
     if (!m || !Array.isArray(m.layers)) return null;
     const clampedMidi = Math.max(21, Math.min(108, midi));
+
+    // 第一优先级：同音高、已加载的最近力度层
     let best = null;
     let bestDist = Infinity;
     for (let i = 0; i < m.layers.length; i++) {
@@ -364,7 +390,29 @@ class PianoSynth {
         best = { region: r, buffer: this.touchBuffer(r.file) };
       }
     }
-    return best;
+    if (best) return best;
+
+    // 第二优先级：±4 半音内已加载的最近真实钢琴采样（通过 playbackRate 精确移调，避免退化为蜂鸣正弦波）
+    let bestPitchDist = Infinity;
+    let bestPitchVelDist = Infinity;
+    let bestPitch = null;
+    for (let i = 0; i < m.layers.length; i++) {
+      const layer = m.layers[i];
+      const layerCenter = (layer.loVel + layer.hiVel) * 0.5;
+      const velDist = Math.abs(layerCenter - targetVel127);
+      for (let j = 0; j < layer.regions.length; j++) {
+        const r = layer.regions[j];
+        if (!this.buffers.has(r.file)) continue;
+        const pitchDist = Math.abs(clampedMidi - r.root);
+        if (pitchDist > 4) continue;
+        if (pitchDist < bestPitchDist || (pitchDist === bestPitchDist && velDist < bestPitchVelDist)) {
+          bestPitchDist = pitchDist;
+          bestPitchVelDist = velDist;
+          bestPitch = { region: r, buffer: this.touchBuffer(r.file), pitchFallback: true };
+        }
+      }
+    }
+    return bestPitch;
   }
 
   async fetchRaw(file) {
@@ -474,6 +522,7 @@ class PianoSynth {
     if (!this.getManifest()) return;
 
     const myToken = ++this.preloadToken;
+    this.isPreloadCapped = false;
     const files = this.collectScoreFiles(priorityMeasureIdx);
     const total = files.length;
     if (total === 0) return;
@@ -488,9 +537,11 @@ class PianoSynth {
     const preloadCapBytes = this.maxBufferBytes * 0.9;
     for (let i = 0; i < pending.length; i += chunkSize) {
       if (myToken !== this.preloadToken) return;
-      // 达到移动端内存预算上限时提前停止全曲预解码，避免把前 8 小节的采样挤出 LRU
+      // 达到移动端内存预算上限时提前停止全曲预解码，后续由播放头滑动预取接力，避免把前方采样挤出 LRU
       if (this.ctx && this.bufferBytes >= preloadCapBytes) {
-        this.emitProgress(total, total, false);
+        this.isPreloadCapped = true;
+        loaded = files.reduce((acc, f) => acc + (isReady(f) ? 1 : 0), 0);
+        this.emitProgress(loaded, total, false, true);
         return;
       }
       const chunk = pending.slice(i, i + chunkSize);
@@ -501,24 +552,88 @@ class PianoSynth {
     }
   }
 
-  async ensureSamplesReady(items) {
-    this.ensureContext();
-    if (!this.canUseRemoteAssets || !Array.isArray(items) || items.length === 0) return;
-
-    const files = new Set();
+  resolveFilesForItems(items) {
+    const files = [];
+    const seen = new Set();
+    if (!Array.isArray(items) || items.length === 0 || !this.getManifest()) return files;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const midi = typeof item === "number" ? item : item && item.midi;
       if (typeof midi !== "number") continue;
       const vel = typeof item === "object" && typeof item.velocity === "number" ? item.velocity : 80;
       const r = this.findRegion(midi, this.normalizeVelocity127(vel));
-      if (r) files.add(r.file);
+      if (r && !seen.has(r.file)) {
+        seen.add(r.file);
+        files.push(r.file);
+      }
     }
+    return files;
+  }
 
-    if (files.size > 0) {
-      const allLoad = Promise.all(Array.from(files).map((f) => this.loadFile(f)));
-      const timeout = new Promise((resolve) => setTimeout(resolve, 4000));
-      await Promise.race([allLoad, timeout]);
+  setProtectedFiles(files) {
+    this.protectedFiles.clear();
+    if (!files) return;
+    for (const f of files) {
+      if (!f) continue;
+      this.protectedFiles.add(f);
+      if (this.buffers.has(f)) this.touchBuffer(f);
+    }
+  }
+
+  prefetchFiles(files, protect = true) {
+    if (!this.canUseRemoteAssets || !this.ctx || !Array.isArray(files) || files.length === 0) return;
+    if (protect) this.setProtectedFiles(files);
+
+    // 新窗口优先：移除队列中已缓存或已不在新窗口内的陈旧任务
+    const wantSet = new Set(files);
+    this.prefetchQueue = this.prefetchQueue.filter((f) => wantSet.has(f) && !this.buffers.has(f));
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!this.buffers.has(f) && !this.prefetchInFlight.has(f) && !this.prefetchQueue.includes(f)) {
+        this.prefetchQueue.push(f);
+      }
+    }
+    this.pumpPrefetchQueue();
+  }
+
+  pumpPrefetchQueue() {
+    if (!this.canUseRemoteAssets || !this.ctx) return;
+    while (this.prefetchActiveCount < this.prefetchMaxConcurrent && this.prefetchQueue.length > 0) {
+      const file = this.prefetchQueue.shift();
+      if (!file || this.buffers.has(file) || this.prefetchInFlight.has(file)) continue;
+      this.prefetchInFlight.add(file);
+      this.prefetchActiveCount++;
+      this.loadFile(file).finally(() => {
+        this.prefetchInFlight.delete(file);
+        this.prefetchActiveCount = Math.max(0, this.prefetchActiveCount - 1);
+        this.pumpPrefetchQueue();
+      });
+    }
+  }
+
+  prefetchItems(items, protect = true) {
+    const files = this.resolveFilesForItems(items);
+    if (files.length > 0) {
+      this.prefetchFiles(files, protect);
+    } else if (protect) {
+      this.protectedFiles.clear();
+    }
+  }
+
+  async ensureSamplesReady(items) {
+    this.ensureContext();
+    if (!this.canUseRemoteAssets || !Array.isArray(items) || items.length === 0) return;
+
+    const files = this.resolveFilesForItems(items);
+    if (files.length > 0) {
+      this.setProtectedFiles(files);
+      const missing = files.filter((f) => !this.buffers.has(f));
+      if (missing.length > 0) {
+        const allLoad = Promise.all(missing.map((f) => this.loadFile(f)));
+        const timeout = new Promise((resolve) => setTimeout(resolve, 4000));
+        await Promise.race([allLoad, timeout]);
+      }
     }
   }
 
@@ -839,7 +954,11 @@ class PianoSynth {
         };
         this.activeVoices.push(voice);
         if (!undampened) {
-          this.scheduleKeyRelease(voice, keyHeldUntil);
+          if (typeof when === "number") {
+            voice.managedRelease = true;
+          } else {
+            this.scheduleKeyRelease(voice, keyHeldUntil);
+          }
         }
         return voice;
       }
@@ -885,13 +1004,122 @@ class PianoSynth {
     const checkDelay = Math.max(0, (releaseTime - this.ctx.currentTime) * 1000);
     voice.releaseTimer = setTimeout(() => {
       voice.releaseTimer = null;
-      if (voice.isDamped || voice.selfMasked || voice.undampened) return;
+      if (voice.isDamped || voice.selfMasked || voice.undampened || voice.scheduledDamp) return;
       if (this.pedalDown) {
         voice.waitingForPedal = true;
       } else {
         this.dampVoice(voice, this.getReleaseFadeTime(voice.midi, voice.regionRelease));
       }
     }, checkDelay);
+  }
+
+  applyPedalParamsAt(isDown, when) {
+    if (!this.ctx) return;
+    const t = Math.max(this.ctx.currentTime, typeof when === "number" ? when : this.ctx.currentTime);
+    if (this.pedalResonanceSend) {
+      this.pedalResonanceSend.gain.setTargetAtTime(
+        isDown ? 1.0 : 0.0001,
+        t,
+        isDown ? 0.035 : 0.055
+      );
+    }
+    if (this.pedalResonanceGain) {
+      this.pedalResonanceGain.gain.setTargetAtTime(
+        isDown ? this.pedalResonanceTarget : 0.0001,
+        t,
+        isDown ? 0.045 : 0.095
+      );
+    }
+    if (this.reverbGainNode) {
+      this.reverbGainNode.gain.setTargetAtTime(
+        isDown ? this.reverbPedalWet : this.reverbBaseWet,
+        t,
+        isDown ? 0.075 : 0.12
+      );
+    }
+  }
+
+  recordPedalEvent(state, time) {
+    this.pedalTimeline.push({ time, state });
+    this.pedalTimeline.sort((a, b) => a.time - b.time);
+  }
+
+  prunePedalTimeline(now) {
+    while (this.pedalTimeline.length > 0 && this.pedalTimeline[0].time <= now) {
+      const ev = this.pedalTimeline.shift();
+      this.pedalDown = ev.state === true || ev.state === "repedal";
+    }
+  }
+
+  isPedalDownAt(t) {
+    let down = this.pedalDown;
+    for (let i = 0; i < this.pedalTimeline.length; i++) {
+      const ev = this.pedalTimeline[i];
+      if (ev.time <= t) {
+        down = ev.state === true || ev.state === "repedal";
+      } else {
+        break;
+      }
+    }
+    return down;
+  }
+
+  flushScheduledReleases(upToTime) {
+    if (!this.ctx || typeof upToTime !== "number") return;
+    const now = this.ctx.currentTime;
+    this.prunePedalTimeline(now);
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i];
+      if (!v || v.isDamped || v.selfMasked || v.undampened || v.scheduledDamp || !v.managedRelease) {
+        continue;
+      }
+      if (v.keyHeldUntil <= upToTime) {
+        if (!this.isPedalDownAt(v.keyHeldUntil)) {
+          this.dampVoiceAt(v, v.keyHeldUntil, this.getReleaseFadeTime(v.midi, v.regionRelease));
+        }
+      }
+    }
+  }
+
+  dampVoiceAt(voice, dampTime, fadeTime = null) {
+    if (!this.ctx || !voice || voice.isDamped || voice.selfMasked) return;
+    const now = this.ctx.currentTime;
+    const actualFade =
+      typeof fadeTime === "number"
+        ? fadeTime
+        : this.getReleaseFadeTime(voice.midi, voice.regionRelease);
+    const startAt = Math.max(now, dampTime);
+    if (voice.scheduledDamp && voice.scheduledDampAt <= startAt + 0.001) return;
+    if (voice.releaseTimer) {
+      clearTimeout(voice.releaseTimer);
+      voice.releaseTimer = null;
+    }
+    voice.scheduledDamp = true;
+    voice.scheduledDampAt = startAt;
+    if (startAt <= now + 0.002) {
+      this.dampVoice(voice, actualFade);
+      return;
+    }
+    try {
+      const g = voice.gainNode.gain;
+      const timeConstant = Math.max(0.015, actualFade / 4.2);
+      g.setTargetAtTime(0.0001, startAt, timeConstant);
+      if (voice.source && voice.source.stop) {
+        voice.source.stop(startAt + actualFade + 0.06);
+      }
+    } catch (e) {}
+    const cleanupMs = Math.max(50, (startAt + actualFade + 0.1 - now) * 1000);
+    voice.releaseTimer = setTimeout(() => {
+      voice.releaseTimer = null;
+      voice.isDamped = true;
+      try {
+        if (voice.source) voice.source.disconnect();
+        if (voice.filterNode) voice.filterNode.disconnect();
+        if (voice.gainNode) voice.gainNode.disconnect();
+      } catch (e) {}
+      const idx = this.activeVoices.findIndex((v) => v.id === voice.id);
+      if (idx !== -1) this.activeVoices.splice(idx, 1);
+    }, cleanupMs);
   }
 
   rePedal() {
@@ -906,16 +1134,43 @@ class PianoSynth {
     }
     const now = this.ctx.currentTime;
     if (typeof when !== "number" || when <= now + 0.004) {
-      this.setPedal(isDown);
-      return;
-    }
-    const delayMs = Math.max(0, (when - now) * 1000);
-    const tId = setTimeout(() => {
-      this.pedalTimers = this.pedalTimers.filter((id) => id !== tId);
       if (isDown === "repedal") this.rePedal();
       else this.setPedal(isDown);
-    }, delayMs);
-    this.pedalTimers.push(tId);
+      return;
+    }
+    // 使用 Web Audio 原生音频时钟调度踏板共振/混响与抬键阻尼，彻底摆脱后台 setTimeout 节流
+    this.prunePedalTimeline(now);
+    this.recordPedalEvent(isDown, when);
+    if (isDown === "repedal") {
+      this.applyPedalParamsAt(false, Math.max(now, when - 0.004));
+      this.applyPedalParamsAt(true, when + 0.002);
+      const voicesToDamp = this.activeVoices.filter(
+        (v) =>
+          !v.undampened &&
+          !v.selfMasked &&
+          !v.isDamped &&
+          v.startTime < when &&
+          v.keyHeldUntil <= when
+      );
+      voicesToDamp.forEach((v) =>
+        this.dampVoiceAt(v, when, this.getReleaseFadeTime(v.midi, v.regionRelease))
+      );
+    } else if (isDown === false) {
+      this.applyPedalParamsAt(false, when);
+      const voicesToDamp = this.activeVoices.filter(
+        (v) =>
+          !v.undampened &&
+          !v.selfMasked &&
+          !v.isDamped &&
+          v.startTime < when &&
+          v.keyHeldUntil <= when
+      );
+      voicesToDamp.forEach((v) =>
+        this.dampVoiceAt(v, when, this.getReleaseFadeTime(v.midi, v.regionRelease))
+      );
+    } else {
+      this.applyPedalParamsAt(true, when);
+    }
   }
 
   cancelScheduled() {
@@ -923,8 +1178,20 @@ class PianoSynth {
       this.pedalTimers.forEach((id) => clearTimeout(id));
       this.pedalTimers = [];
     }
+    this.pedalTimeline = [];
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    try {
+      if (this.pedalResonanceSend && this.pedalResonanceSend.gain.cancelScheduledValues) {
+        this.pedalResonanceSend.gain.cancelScheduledValues(now);
+      }
+      if (this.pedalResonanceGain && this.pedalResonanceGain.gain.cancelScheduledValues) {
+        this.pedalResonanceGain.gain.cancelScheduledValues(now);
+      }
+      if (this.reverbGainNode && this.reverbGainNode.gain.cancelScheduledValues) {
+        this.reverbGainNode.gain.cancelScheduledValues(now);
+      }
+    } catch (e) {}
     const toStop = this.activeVoices.filter((v) => v.startTime > now + 0.001);
     toStop.forEach((voice) => {
       if (voice.releaseTimer) {
@@ -987,44 +1254,30 @@ class PianoSynth {
 
   setPedal(isDown) {
     this.pedalDown = !!isDown;
+    this.pedalTimeline = [];
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
     // 踏板联动：踩下开启全键盘琴弦共鸣总线并轻提短厅空气感；抬起平滑落回止音器
-    if (this.pedalResonanceSend) {
-      this.pedalResonanceSend.gain.setTargetAtTime(
-        this.pedalDown ? 1.0 : 0.0001,
-        now,
-        this.pedalDown ? 0.035 : 0.055
-      );
-    }
-    if (this.pedalResonanceGain) {
-      this.pedalResonanceGain.gain.setTargetAtTime(
-        this.pedalDown ? this.pedalResonanceTarget : 0.0001,
-        now,
-        this.pedalDown ? 0.045 : 0.095
-      );
-    }
-    if (this.reverbGainNode) {
-      this.reverbGainNode.gain.setTargetAtTime(
-        this.pedalDown ? this.reverbPedalWet : this.reverbBaseWet,
-        now,
-        this.pedalDown ? 0.075 : 0.12
-      );
-    }
+    this.applyPedalParamsAt(this.pedalDown, now);
 
     if (!this.pedalDown) {
-      const voicesToDamp = this.activeVoices.filter((v) => !v.undampened && !v.selfMasked && now >= v.keyHeldUntil);
+      const voicesToDamp = this.activeVoices.filter(
+        (v) => !v.undampened && !v.selfMasked && !v.isDamped && now >= v.keyHeldUntil
+      );
       voicesToDamp.forEach((v) => this.dampVoice(v, this.getReleaseFadeTime(v.midi, v.regionRelease)));
     }
   }
 
   playFallbackTone(midi, velScale, duration, keyHeldUntil, voiceId, startTime) {
+    // 极简兜底也必须自带自然衰减并在有限时间内停止，避免被延音踏板挂住变成持续蜂鸣音
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
+    const decaySec = Math.min(1.2, Math.max(0.28, duration * 0.9));
+    const endTime = startTime + decaySec;
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, startTime);
     voiceGain.gain.linearRampToValueAtTime(0.28 * velScale, startTime + 0.008);
-    voiceGain.gain.exponentialRampToValueAtTime(0.06 * velScale, startTime + Math.max(0.18, duration * 0.85));
+    voiceGain.gain.exponentialRampToValueAtTime(0.0001, endTime);
     voiceGain.connect(this.masterGain);
 
     const osc = this.ctx.createOscillator();
@@ -1032,6 +1285,7 @@ class PianoSynth {
     osc.frequency.setValueAtTime(freq, startTime);
     osc.connect(voiceGain);
     osc.start(startTime);
+    if (osc.stop) osc.stop(endTime + 0.04);
 
     const voice = {
       id: voiceId,
@@ -1039,16 +1293,28 @@ class PianoSynth {
       source: osc,
       filterNode: null,
       gainNode: voiceGain,
-      keyHeldUntil,
+      keyHeldUntil: Math.min(keyHeldUntil, endTime),
       startTime,
       isDamped: false,
       selfMasked: false,
-      undampened: false,
+      undampened: true,
       regionRelease: null,
       releaseTimer: null
     };
+    osc.onended = () => {
+      if (voice.releaseTimer) {
+        clearTimeout(voice.releaseTimer);
+        voice.releaseTimer = null;
+      }
+      voice.isDamped = true;
+      try {
+        osc.disconnect();
+        voiceGain.disconnect();
+      } catch (e) {}
+      const idx = this.activeVoices.findIndex((v) => v.id === voice.id);
+      if (idx !== -1) this.activeVoices.splice(idx, 1);
+    };
     this.activeVoices.push(voice);
-    this.scheduleKeyRelease(voice, keyHeldUntil);
     return voice;
   }
 

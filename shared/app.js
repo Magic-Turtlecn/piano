@@ -2,7 +2,7 @@
  * 交互式钢琴研习所统一核心主控引擎 (shared/app.js)
  * 特性:
  * 1. 数据驱动：自动水合曲目元信息、动态页数、可变拍号/变速与反复小节映射 (boxMeasure/measureMap)
- * 2. Web Audio 前瞻调度器 (25ms tick / 120ms lookahead) + rAF 视觉驱动 + 切后台自动暂停
+ * 2. Web Audio 前瞻调度器 (Worker 25ms tick / 120ms-450ms lookahead) + rAF 视觉驱动 + 支持后台/最小化持续播放
  * 3. 拍内进度游标与拍点刻度 + 预备拍倒计时提示
  * 4. 循环回卷模式 (无缝/1秒/2秒/1小节预备拍)、渐进提速 (+5%/轮，上限 100%)
  * 5. localStorage 自动记忆曲目进度、声部、音域、速度、音量、循环区间与辅助选项
@@ -50,8 +50,11 @@ class PianoApp {
 
     // Web Audio 前瞻调度状态
     this.audioSchedulerId = null;
+    this.schedulerWorker = null;
+    this.schedulerWorkerUrl = null;
     this.audioStartOffset = 0.04;
     this.lookaheadSec = 0.12;
+    this.hiddenLookaheadSec = 0.45;
     this.schedMeasureIdx = 0;
     this.schedMeasureStartTime = 0;
     this.schedCursorBeat = -1e-6;
@@ -60,7 +63,14 @@ class PianoApp {
     this.schedLoopTriggerTime = 0;
     this.visualTimeline = [];
     this.lastDisplayedBpm = null;
+    this.lastPrefetchMeasureIdx = -1;
     this.countInTimers = [];
+    this.loopWaitEndAudioTime = null;
+    this.countInBeatCount = 0;
+    this.countInStartAudioTime = 0;
+    this.countInSecPerBeat = 0;
+    this.countInLastShownIdx = -1;
+    this.pendingFinishLoopWait = null;
     this.rampToastTimer = null;
     this.rampToastText = "";
     this.countInBadgeText = "";
@@ -309,13 +319,13 @@ class PianoApp {
     this.initVisibilityGuard();
     this.registerServiceWorker();
     if (typeof this.synth.onPreloadProgress === "function") {
-      this.synth.onPreloadProgress(({ loaded, total, done, blocked }) => {
+      this.synth.onPreloadProgress(({ loaded, total, done, blocked, capped }) => {
         const badge = document.getElementById("toneLoadStatus");
         if (!badge) return;
         if (blocked) {
           badge.style.display = "inline-block";
           badge.textContent = "请用网页地址打开";
-        } else if (done || total === 0) {
+        } else if (done || capped || total === 0) {
           badge.style.display = "none";
           badge.textContent = "";
         } else {
@@ -370,10 +380,138 @@ class PianoApp {
   initVisibilityGuard() {
     if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && this.isPlaying) {
-        this.pause();
+      if (!this.isPlaying) return;
+      if (document.hidden) {
+        // 最小化、切标签或窗口被遮挡时继续播放，并立即补足更大的前瞻缓冲
+        if (this.canUseAudioClock()) {
+          if (this.isLoopWaiting) this.onLoopWaitTick();
+          else this.scheduleTick();
+        }
+      } else {
+        // 回到前台时恢复可能被系统挂起的音频上下文并立即同步乐谱与游标
+        if (this.synth && this.synth.ctx && this.synth.ctx.state === "suspended") {
+          this.synth.ctx.resume();
+        }
+        if (this.canUseAudioClock()) {
+          if (this.isLoopWaiting) this.onLoopWaitTick();
+          else this.scheduleTick();
+          this.startVisualLoop();
+        }
       }
     });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("beforeunload", () => this.destroySchedulerWorker());
+    }
+  }
+
+  getEffectiveLookaheadSec() {
+    const isHidden = typeof document !== "undefined" && !!document.hidden;
+    return isHidden ? Math.max(this.lookaheadSec, this.hiddenLookaheadSec) : this.lookaheadSec;
+  }
+
+  createSchedulerWorker() {
+    if (
+      typeof Worker !== "function" ||
+      typeof Blob !== "function" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return null;
+    }
+    try {
+      const code = `
+        let timerId = null;
+        self.onmessage = function(e) {
+          const msg = e.data || {};
+          if (msg.cmd === "start") {
+            if (timerId !== null) clearInterval(timerId);
+            const interval = typeof msg.interval === "number" ? msg.interval : 25;
+            timerId = setInterval(() => self.postMessage("tick"), interval);
+          } else if (msg.cmd === "stop") {
+            if (timerId !== null) {
+              clearInterval(timerId);
+              timerId = null;
+            }
+          }
+        };
+      `;
+      const blob = new Blob([code], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url);
+      this.schedulerWorkerUrl = url;
+      worker.onmessage = () => this.onSchedulerTimerTick();
+      worker.onerror = () => {
+        this.destroySchedulerWorker();
+        if (this.isPlaying && this.canUseAudioClock() && !this.audioSchedulerId) {
+          this.audioSchedulerId = setInterval(() => this.onSchedulerTimerTick(), 25);
+        }
+      };
+      return worker;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  destroySchedulerWorker() {
+    if (this.schedulerWorker) {
+      try {
+        this.schedulerWorker.terminate();
+      } catch (e) {}
+      this.schedulerWorker = null;
+    }
+    if (this.schedulerWorkerUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(this.schedulerWorkerUrl);
+      } catch (e) {}
+      this.schedulerWorkerUrl = null;
+    }
+  }
+
+  ensureSchedulerTimer() {
+    if (!this.schedulerWorker) {
+      this.schedulerWorker = this.createSchedulerWorker();
+    }
+    if (this.schedulerWorker) {
+      if (this.audioSchedulerId) {
+        clearInterval(this.audioSchedulerId);
+        this.audioSchedulerId = null;
+      }
+      this.schedulerWorker.postMessage({ cmd: "start", interval: 25 });
+      return;
+    }
+    if (!this.audioSchedulerId) {
+      this.audioSchedulerId = setInterval(() => this.onSchedulerTimerTick(), 25);
+    }
+  }
+
+  stopSchedulerTimer() {
+    if (this.schedulerWorker) {
+      try {
+        this.schedulerWorker.postMessage({ cmd: "stop" });
+      } catch (e) {}
+    }
+    if (this.audioSchedulerId) {
+      clearInterval(this.audioSchedulerId);
+      this.audioSchedulerId = null;
+    }
+  }
+
+  onSchedulerTimerTick() {
+    if (!this.isPlaying || !this.canUseAudioClock()) return;
+    if (this.isLoopWaiting) {
+      this.onLoopWaitTick();
+      return;
+    }
+    this.scheduleTick();
+  }
+
+  startVisualLoop() {
+    if (this.playbackTimer) {
+      cancelAnimationFrame(this.playbackTimer);
+      this.playbackTimer = null;
+    }
+    if (!this.isPlaying || !this.canUseAudioClock()) return;
+    this.playbackTimer = requestAnimationFrame(() => this.renderAudioClockFrame());
   }
 
   registerServiceWorker() {
@@ -820,12 +958,17 @@ class PianoApp {
     }
   }
 
-  collectUpcomingMidis(startMeasureIdx, count = 4) {
+  collectUpcomingMidis(startMeasureIdx, count = 4, wrapLoop = false) {
     const items = [];
-    if (!this.score || !Array.isArray(this.score.measures)) return items;
-    const endIdx = Math.min(this.score.measures.length, startMeasureIdx + count);
-    for (let i = Math.max(0, startMeasureIdx); i < endIdx; i++) {
-      const m = this.score.measures[i];
+    if (!this.score || !Array.isArray(this.score.measures) || this.score.measures.length === 0) return items;
+    const total = this.score.measures.length;
+    const loopStartIdx = Math.max(0, Math.min(total - 1, (this.loopStartM || 1) - 1));
+    const loopEndIdx = Math.max(loopStartIdx, Math.min(total - 1, (this.loopEndM || total) - 1));
+    const span = wrapLoop && this.loopEnabled ? Math.max(1, loopEndIdx - loopStartIdx + 1) : total;
+    const steps = Math.min(count, span);
+    let idx = Math.max(0, Math.min(total - 1, startMeasureIdx));
+    for (let s = 0; s < steps; s++) {
+      const m = this.score.measures[idx];
       if (m && Array.isArray(m.notes)) {
         m.notes.forEach((n) => {
           if (typeof n.midi === "number") {
@@ -833,8 +976,22 @@ class PianoApp {
           }
         });
       }
+      if (wrapLoop && this.loopEnabled && idx >= loopEndIdx) {
+        idx = loopStartIdx;
+      } else {
+        idx++;
+        if (idx >= total) break;
+      }
     }
     return items;
+  }
+
+  prefetchWindow(startMeasureIdx, count = 12, force = false) {
+    if (!this.synth || typeof this.synth.prefetchItems !== "function") return;
+    if (!force && this.lastPrefetchMeasureIdx === startMeasureIdx) return;
+    this.lastPrefetchMeasureIdx = startMeasureIdx;
+    const items = this.collectUpcomingMidis(startMeasureIdx, count, true);
+    this.synth.prefetchItems(items, true);
   }
 
   canUseAudioClock() {
@@ -854,15 +1011,16 @@ class PianoApp {
     const playBtn = document.getElementById("playBtn");
     if (playBtn) playBtn.textContent = "⏸";
 
-    const upcomingMidis = this.collectUpcomingMidis(this.currentMeasureIdx, 4);
+    const upcomingMidis = this.collectUpcomingMidis(this.currentMeasureIdx, 4, true);
     if (typeof this.synth.ensureSamplesReady === "function") {
       await this.synth.ensureSamplesReady(upcomingMidis);
     }
     if (!this.isPlaying) return;
+    this.prefetchWindow(this.currentMeasureIdx, 12, true);
 
     if (this.canUseAudioClock()) {
       this.startAudioScheduler();
-      this.playbackTimer = requestAnimationFrame(() => this.renderAudioClockFrame());
+      this.startVisualLoop();
     } else {
       this.lastFrameTime = performance.now();
       this.runPlaybackLoop();
@@ -884,16 +1042,14 @@ class PianoApp {
       this.playbackTimer = null;
     }
     this.synth.setPedal(false);
+    this.lastPrefetchMeasureIdx = -1;
     this.setCountInBadge("");
     this.updateActiveKeyVisuals(this.currentBeat);
     this.saveStateNow();
   }
 
   stopAudioScheduler() {
-    if (this.audioSchedulerId) {
-      clearInterval(this.audioSchedulerId);
-      this.audioSchedulerId = null;
-    }
+    this.stopSchedulerTimer();
     this.schedWaitingForLoop = false;
     this.schedWaitingForSongEnd = false;
     this.visualTimeline = [];
@@ -951,7 +1107,7 @@ class PianoApp {
     ];
 
     this.scheduleTick();
-    this.audioSchedulerId = setInterval(() => this.scheduleTick(), 25);
+    this.ensureSchedulerTimer();
   }
 
   rescheduleFromPlayhead() {
@@ -965,9 +1121,28 @@ class PianoApp {
 
   scheduleTick() {
     if (!this.isPlaying || !this.canUseAudioClock() || this.isLoopWaiting) return;
-    if (this.schedWaitingForLoop || this.schedWaitingForSongEnd) return;
+    const audioNow = this.synth.ctx.currentTime;
+    if (this.synth && typeof this.synth.prunePedalTimeline === "function") {
+      this.synth.prunePedalTimeline(audioNow);
+    }
 
-    const lookahead = this.synth.ctx.currentTime + this.lookaheadSec;
+    // 后台/最小化时 rAF 会被浏览器暂停，循环回卷与曲尾停止由 Worker 驱动的 scheduleTick 兜底触发
+    if (this.schedWaitingForLoop) {
+      if (audioNow >= this.schedLoopTriggerTime) {
+        this.handleLoopCycleComplete();
+      }
+      return;
+    }
+    if (this.schedWaitingForSongEnd) {
+      if (audioNow >= this.schedLoopTriggerTime) {
+        this.pause();
+        this.jumpToMeasure(1);
+      }
+      return;
+    }
+
+    const lookahead = audioNow + this.getEffectiveLookaheadSec();
+    let safeReleaseFlushTime = lookahead;
 
     while (true) {
       const curMeasure = this.score.measures[this.schedMeasureIdx];
@@ -1062,6 +1237,10 @@ class PianoApp {
       this.schedCursorBeat = clampedEnd;
 
       if (deferredPedalPair) {
+        safeReleaseFlushTime = Math.min(
+          safeReleaseFlushTime,
+          this.schedMeasureStartTime + this.beatToMeasureSec(segs, clampedEnd)
+        );
         break;
       }
 
@@ -1069,20 +1248,33 @@ class PianoApp {
         const endTime = this.schedMeasureStartTime + totalDurSec;
 
         if (this.loopEnabled && this.schedMeasureIdx >= this.loopEndM - 1) {
+          safeReleaseFlushTime = Math.min(safeReleaseFlushTime, endTime);
           this.schedWaitingForLoop = true;
           this.schedLoopTriggerTime = endTime;
           break;
         }
 
         if (this.schedMeasureIdx + 1 >= this.score.totalMeasures) {
+          safeReleaseFlushTime = Math.min(safeReleaseFlushTime, endTime);
           this.schedWaitingForSongEnd = true;
           this.schedLoopTriggerTime = endTime;
           break;
         }
 
+        // 无真实踏板数据的曲目在小节边界由音频时钟原子换踏板，确保后台播放不浑音
+        if (!this.hasRealPedals) {
+          if (typeof this.synth.schedulePedal === "function") {
+            this.synth.schedulePedal("repedal", endTime);
+          } else {
+            this.synth.setPedal(false);
+            this.synth.setPedal(true);
+          }
+        }
+
         this.schedMeasureIdx++;
         this.schedMeasureStartTime = endTime;
         this.schedCursorBeat = -1e-6;
+        this.prefetchWindow(this.schedMeasureIdx, 12);
 
         const nextM = this.score.measures[this.schedMeasureIdx];
         const nextSegs = this.getMeasureSegments(nextM);
@@ -1099,6 +1291,10 @@ class PianoApp {
       } else {
         break;
       }
+    }
+
+    if (this.synth && typeof this.synth.flushScheduledReleases === "function") {
+      this.synth.flushScheduledReleases(safeReleaseFlushTime);
     }
   }
 
@@ -1126,12 +1322,6 @@ class PianoApp {
     if (seg) {
       if (seg.measureIdx !== this.currentMeasureIdx) {
         this.currentMeasureIdx = seg.measureIdx;
-        if (!this.hasRealPedals) {
-          this.synth.setPedal(false);
-          setTimeout(() => {
-            if (this.isPlaying) this.synth.setPedal(true);
-          }, 30);
-        }
         this.updateMeasureHUD(this.currentMeasureIdx + 1);
         this.updateFocusBox(this.currentMeasureIdx + 1);
         this.scheduleSaveState();
@@ -1322,6 +1512,7 @@ class PianoApp {
     this.currentMeasureIdx = nextIdx;
     this.currentBeat = overshoot;
     this.lastTriggeredBeat = -1e-6;
+    this.prefetchWindow(this.currentMeasureIdx, 12);
 
     if (!this.hasRealPedals) {
       this.synth.setPedal(false);
@@ -1445,8 +1636,9 @@ class PianoApp {
 
     this.synth.setPedal(false);
     if (typeof this.synth.ensureSamplesReady === "function" && this.synth.ctx) {
-      this.synth.ensureSamplesReady(this.collectUpcomingMidis(targetIdx, 4));
+      this.synth.ensureSamplesReady(this.collectUpcomingMidis(targetIdx, 6, true));
     }
+    this.prefetchWindow(targetIdx, 12, true);
     this.updateMeasureHUD(targetIdx + 1);
     this.updateFocusBox(targetIdx + 1);
     this.updateBeatCursor(0.0, this.getMeasureBeats(this.score.measures[targetIdx]));
@@ -1457,7 +1649,7 @@ class PianoApp {
       if (this.canUseAudioClock()) {
         this.startAudioScheduler();
         if (wasLoopWaiting) {
-          this.playbackTimer = requestAnimationFrame(() => this.renderAudioClockFrame());
+          this.startVisualLoop();
         }
       } else if (wasLoopWaiting) {
         this.lastFrameTime = performance.now();
@@ -1592,7 +1784,7 @@ class PianoApp {
           if (this.isPlaying) {
             if (this.canUseAudioClock()) {
               this.startAudioScheduler();
-              this.playbackTimer = requestAnimationFrame(() => this.renderAudioClockFrame());
+              this.startVisualLoop();
             } else {
               this.lastFrameTime = performance.now();
               this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
@@ -1694,10 +1886,36 @@ class PianoApp {
       this.countInTimers.forEach((id) => clearTimeout(id));
       this.countInTimers = [];
     }
+    this.loopWaitEndAudioTime = null;
+    this.countInBeatCount = 0;
+    this.countInStartAudioTime = 0;
+    this.countInSecPerBeat = 0;
+    this.countInLastShownIdx = -1;
+    this.pendingFinishLoopWait = null;
     this.setCountInBadge("");
     if (this.isLoopWaiting) {
       this.isLoopWaiting = false;
+      this.stopSchedulerTimer();
       this.updateLoopUI();
+    }
+  }
+
+  onLoopWaitTick() {
+    if (!this.isPlaying || !this.isLoopWaiting || !this.canUseAudioClock()) return;
+    if (typeof this.loopWaitEndAudioTime !== "number") return;
+    const now = this.synth.ctx.currentTime;
+    if (this.countInBeatCount > 0 && this.countInSecPerBeat > 0) {
+      const idx = Math.floor((now - this.countInStartAudioTime) / this.countInSecPerBeat);
+      if (idx >= 0 && idx < this.countInBeatCount && idx !== this.countInLastShownIdx) {
+        this.countInLastShownIdx = idx;
+        this.setCountInBadge(`预备拍 ${idx + 1} / ${this.countInBeatCount}`);
+      }
+    }
+    if (now >= this.loopWaitEndAudioTime && typeof this.pendingFinishLoopWait === "function") {
+      const fn = this.pendingFinishLoopWait;
+      this.pendingFinishLoopWait = null;
+      this.loopWaitEndAudioTime = null;
+      fn();
     }
   }
 
@@ -1721,20 +1939,22 @@ class PianoApp {
     const finishWait = () => {
       this.loopWaitTimer = null;
       this.countInTimers = [];
+      this.loopWaitEndAudioTime = null;
+      this.countInBeatCount = 0;
+      this.pendingFinishLoopWait = null;
       this.isLoopWaiting = false;
       this.setCountInBadge("");
       this.updateLoopUI();
       if (!this.isPlaying) return;
 
-      this.synth.setPedal(false);
-      setTimeout(() => {
-        if (this.isPlaying) this.synth.setPedal(true);
-      }, 30);
-
       if (this.canUseAudioClock()) {
         this.startAudioScheduler();
-        this.playbackTimer = requestAnimationFrame(() => this.renderAudioClockFrame());
+        this.startVisualLoop();
       } else {
+        this.synth.setPedal(false);
+        setTimeout(() => {
+          if (this.isPlaying) this.synth.setPedal(true);
+        }, 30);
         this.lastFrameTime = performance.now();
         this.playbackTimer = requestAnimationFrame(() => this.runPlaybackLoop());
       }
@@ -1744,12 +1964,26 @@ class PianoApp {
       const beatCount = Math.max(1, Math.round(startBeats));
       const bpm = this.getActiveBpm(startMeasure);
       const secPerBeat = 60 / bpm;
-      const baseTime = this.canUseAudioClock() ? this.synth.ctx.currentTime + 0.04 : 0;
+
+      if (this.canUseAudioClock()) {
+        const baseTime = this.synth.ctx.currentTime + 0.04;
+        for (let i = 0; i < beatCount; i++) {
+          if (typeof this.synth.playClick === "function") {
+            this.synth.playClick(i === 0, baseTime + i * secPerBeat);
+          }
+        }
+        this.countInBeatCount = beatCount;
+        this.countInStartAudioTime = baseTime;
+        this.countInSecPerBeat = secPerBeat;
+        this.countInLastShownIdx = 0;
+        this.setCountInBadge(`预备拍 1 / ${beatCount}`);
+        this.loopWaitEndAudioTime = baseTime + beatCount * secPerBeat;
+        this.pendingFinishLoopWait = finishWait;
+        this.ensureSchedulerTimer();
+        return;
+      }
 
       for (let i = 0; i < beatCount; i++) {
-        if (typeof this.synth.playClick === "function" && this.canUseAudioClock()) {
-          this.synth.playClick(i === 0, baseTime + i * secPerBeat);
-        }
         const tId = setTimeout(() => {
           if (!this.isPlaying || !this.isLoopWaiting) return;
           this.setCountInBadge(`预备拍 ${i + 1} / ${beatCount}`);
@@ -1762,12 +1996,24 @@ class PianoApp {
 
     const gap = this.countInMode === "none" ? 0 : this.loopGapMs;
     if (gap <= 0) {
-      this.loopWaitTimer = setTimeout(finishWait, 10);
+      if (this.canUseAudioClock()) {
+        this.loopWaitEndAudioTime = this.synth.ctx.currentTime + 0.01;
+        this.pendingFinishLoopWait = finishWait;
+        this.ensureSchedulerTimer();
+      } else {
+        this.loopWaitTimer = setTimeout(finishWait, 10);
+      }
       return;
     }
 
     this.setCountInBadge(`回卷准备 ${Math.round(gap / 100) / 10}s`);
-    this.loopWaitTimer = setTimeout(finishWait, gap);
+    if (this.canUseAudioClock()) {
+      this.loopWaitEndAudioTime = this.synth.ctx.currentTime + gap / 1000;
+      this.pendingFinishLoopWait = finishWait;
+      this.ensureSchedulerTimer();
+    } else {
+      this.loopWaitTimer = setTimeout(finishWait, gap);
+    }
   }
 
   updateLoopUI() {

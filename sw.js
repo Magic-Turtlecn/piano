@@ -1,4 +1,4 @@
-const CACHE_VERSION = "piano-lib-v21";
+const CACHE_VERSION = "piano-lib-v23";
 const STEINWAY_CACHE_VERSION = "piano-steinway-v6";
 const PRECACHE_ASSETS = [
   "./",
